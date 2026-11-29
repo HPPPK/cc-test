@@ -31,3 +31,38 @@ describe('confirmed Batch file scope amendment', () => {
     expect(reject).not.toHaveBeenCalled()
   })
 })
+
+describe('terminal phase confirmation', () => {
+  afterEach(cleanup)
+  it.each(['zh', 'en'] as const)('finishes the workflow instead of promising a nonexistent next step (%s)', locale => {
+    useSettingsStore.setState({ locale })
+    const confirm = vi.fn()
+    const workflow = { status: 'pending-confirmation', activePhaseId: 'finish-memory', activePhaseIndex: 6,
+      phaseCount: 7, pendingConfirmation: true, pendingConfirmationId: 'finish-1' } as WorkflowStatusPanelSummary
+    render(<WorkflowTransitionControls workflow={workflow} stateVersion={8} onConfirm={confirm} onReject={vi.fn()} onRetry={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: locale === 'zh' ? /完成工作流/ : /Finish the workflow/ }))
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ phaseId: 'finish-memory', action: 'confirm', confirmationId: 'finish-1', stateVersion: 8 }))
+    expect(screen.queryByText(locale === 'zh' ? '进入下一阶段' : 'Go to next stage')).not.toBeInTheDocument()
+  })
+})
+
+describe('pause route confirmation', () => {
+  afterEach(cleanup)
+  it.each(['zh', 'en'] as const)('confirms the actual pause request without implying phase completion (%s)', locale => {
+    useSettingsStore.setState({ locale })
+    const confirm = vi.fn()
+    const reject = vi.fn()
+    const workflow = { status: 'pending-confirmation', activePhaseId: 'delegate-implement', activePhaseIndex: 3,
+      phaseCount: 7, pendingConfirmation: false, pendingConfirmationId: 'pause-132',
+      pendingRoute: { routeId: 'pause-132', intent: 'pause', status: 'pending', phaseId: 'delegate-implement',
+        fromPhaseId: 'delegate-implement', targetPhaseId: null, requiresConfirmation: true },
+    } as WorkflowStatusPanelSummary
+    render(<WorkflowTransitionControls workflow={workflow} stateVersion={132} onConfirm={confirm} onReject={reject} onRetry={vi.fn()} />)
+    expect(screen.queryByText(locale === 'zh' ? '进入下一阶段' : 'Go to next stage')).not.toBeInTheDocument()
+    expect(screen.queryByText(locale === 'zh' ? '关键结果：当前阶段已完成，正在等待你的确认。' : 'Key result: this step is complete and waiting for your confirmation.')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: locale === 'zh' ? /暂不暂停/ : /Do not pause/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: locale === 'zh' ? /暂停工作流/ : /Pause the workflow/ }))
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ action: 'confirm', phaseId: 'delegate-implement', stateVersion: 132, confirmationId: 'pause-132' }))
+    expect(reject).not.toHaveBeenCalled()
+  })
+})

@@ -39,6 +39,12 @@ function template(version: string, instructions: string): WorkflowTemplate {
   }
 }
 
+it('retains phase tool policy when converting a registry template to a pinned runtime snapshot', () => {
+  const policy = { allowedTools: ['Read', 'public_web_read'], disallowedTools: ['WebSearch'] }
+  const converted = toWorkflowTemplate({ schemaVersion: 2, id: 'fixture', name: 'Fixture', description: '', source: 'pack', version: '36', phases: [{ id: 'route-context', name: 'Route', instructions: '', skills: [], requiredArtifacts: [], completionCriteria: { type: 'manual-checklist', description: 'Complete' }, transition: { authority: 'user-confirmation' }, toolPolicy: policy }] } as Parameters<typeof toWorkflowTemplate>[0])
+  expect(converted.phases[0]?.toolPolicy).toEqual(policy)
+})
+
 function state(snapshot?: WorkflowTemplate): WorkflowSessionState {
   return {
     schemaVersion: 1,

@@ -728,7 +728,9 @@ describe('commercialization expert dynamic startup', () => {
 
       await waitForCondition(() => parseSentMessages(ws).some((message) => message.type === 'message_complete'))
 
-      expect(sendMessage).not.toHaveBeenCalled()
+      // Other sessions can finish asynchronous continuation checks while this
+      // callback drains. The contract is no recovery turn for this session.
+      expect(sendMessage.mock.calls.filter(([calledSessionId]) => calledSessionId === sessionId)).toHaveLength(0)
       expect(parseSentMessages(ws)).toContainEqual(expect.objectContaining({ type: 'message_complete' }))
     } finally {
       conversationService.stopSession(sessionId)
@@ -9383,6 +9385,140 @@ it('restarts a missing CLI for an answered persisted intake card and forwards on
     expect(internal).toHaveBeenCalledWith(sessionId, expect.stringContaining('do not ask answered decisions again'))
     expect(parseSentMessages(ws)).toContainEqual(expect.objectContaining({ type: 'permission_response_ack', requestId: pending.requestId, status: 'accepted' }))
   } finally { handleWebSocket.close(ws, 1000, 'test complete') }
+})
+
+it.each(['save', 'delivery'] as const)('rejects the answer receipt when %s fails and preserves recovery evidence', async failure => {
+  const sessionId = crypto.randomUUID()
+  const ws = makeClientSocket(sessionId)
+  const store = new WorkflowSessionStateService()
+  const state = makeWorkflowState(sessionId)
+  bindAskUserQuestionFixture(state, 'recoverable-answer', 'framing')
+  state.runStatus = 'waiting_for_user'
+  await store.writeState(sessionId, state)
+  spyOn(conversationService, 'hasSession').mockReturnValue(true)
+  spyOn(conversationService, 'getSessionWorkDir').mockReturnValue(isolatedConfigDir)
+  spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([{ requestId: 'recoverable-answer', toolName: 'AskUserQuestion', input: { questions: [{ id: 'framing' }] } }])
+  spyOn(sessionService, 'appendSessionMetadata').mockResolvedValue()
+  const deliver = spyOn(conversationService, 'respondToPermission').mockReturnValue(false)
+  if (failure === 'save') spyOn(WorkflowSessionStateService.prototype, 'updateState').mockRejectedValue(new Error('fixture: disk unavailable'))
+  handleWebSocket.open(ws)
+  handleWebSocket.message(ws, JSON.stringify({ type: 'permission_response', requestId: 'recoverable-answer', allowed: true,
+    updatedInput: { questions: [{ id: 'framing' }], answers: { framing: 'Yes' } } }))
+  await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'permission_response_ack' && m.requestId === 'recoverable-answer'))
+  expect(parseSentMessages(ws)).toContainEqual(expect.objectContaining({ type: 'permission_response_ack', requestId: 'recoverable-answer', status: 'rejected' }))
+  const persisted = (await store.readState(sessionId)).state!
+  const question = persisted.runtimeContract!.phaseStates[persisted.activePhaseId!]!.issues.find(issue => issue.questionRequestId === 'recoverable-answer')!
+  if (failure === 'save') {
+    expect(deliver).not.toHaveBeenCalled()
+    expect(question.status).toBe('open')
+    expect(persisted.runStatus).toBe('waiting_for_user')
+  } else {
+    expect(question.answer).toMatchObject({ framing: 'Yes' })
+    expect(question.answerReceivedAt).toBeDefined()
+    deliver.mockReturnValue(true)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'permission_response', requestId: 'recoverable-answer', allowed: true,
+      updatedInput: { questions: [{ id: 'framing' }], answers: { framing: 'Changed by stale client' } } }))
+    await waitForCondition(() => deliver.mock.calls.length === 2)
+    expect(deliver.mock.calls[1]?.[4]).toMatchObject({ answers: { framing: 'Yes' } })
+  }
+  handleWebSocket.close(ws, 1000, 'test complete')
+})
+
+it.each(['active', 'paused'] as const)('reuses answered workflow calls without another card and preserves %s execution control', async runStatus => {
+  const sessionId = crypto.randomUUID()
+  const ws = makeClientSocket(sessionId)
+  const store = new WorkflowSessionStateService()
+  const state = makeFollowUpWorkflowStageOneState(sessionId, {
+    templateId: 'efficient-constrained-dev-debug-workflow-v5', phaseId: 'requirements-clarification',
+    toolPolicy: { allowedTools: ['AskUserQuestion', 'Read', 'workflow_artifact_write'] },
+  })
+  state.runStatus = 'active'
+  await store.writeState(sessionId, state)
+  const session = {
+    proc: { kill() {}, exited: Promise.resolve(0) }, outputCallbacks: [] as Array<(msg: any) => void>,
+    workDir: isolatedConfigDir, permissionMode: 'default', sdkToken: 'sdk-token', sdkSocket: null,
+    pendingOutbound: [], startupPending: false, startupExitCode: null, stdoutLines: [], stderrLines: [],
+    outputDrain: Promise.resolve(), sdkMessages: [], initMessage: null, pendingPermissionRequests: new Map(),
+  }
+  ;(conversationService as any).sessions.set(sessionId, session)
+  spyOn(sessionService, 'appendSessionMetadata').mockResolvedValue()
+  const respond = spyOn(conversationService, 'respondToPermission').mockReturnValue(true)
+  const question = { id: 'framing', prompt: 'Confirm the application framing?', header: 'Framing',
+    choices: [{ label: 'Yes' }, { label: 'No' }], blocksCompletion: true,
+    blockingReason: 'User owns the product decision.', answerImpact: 'Records the agreed application framing.' }
+  const issue = (requestId: string, questions: Array<typeof question & { reask?: { issueId: string; reason: string } }> = [question]) => session.outputCallbacks[0]!({
+    type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: requestId, input: { questions } },
+  })
+  try {
+    handleWebSocket.open(ws)
+    await waitForCondition(() => session.outputCallbacks.length > 0)
+    issue('first-call')
+    await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'permission_request' && m.requestId === 'first-call'))
+    issue('first-call')
+    await waitForCondition(() => parseSentMessages(ws).filter(m => m.type === 'permission_request' && m.requestId === 'first-call').length === 2)
+    expect(parseSentMessages(ws).filter(m => m.type === 'permission_request' && m.requestId === 'first-call')).toHaveLength(2)
+    expect(respond.mock.calls.some(call => call[1] === 'first-call')).toBe(false)
+    issue('first-call', [{ ...question, prompt: 'Changed content under the same request ID?' }])
+    await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'error' && m.code === 'WORKFLOW_QUESTION_REQUEST_CONFLICT'))
+    expect(respond.mock.calls.some(call => call[1] === 'first-call')).toBe(false)
+    issue('open-duplicate')
+    await waitForCondition(() => respond.mock.calls.some(call => call[1] === 'open-duplicate'))
+    expect(parseSentMessages(ws).some(m => m.type === 'permission_request' && m.requestId === 'open-duplicate')).toBe(false)
+    issue('mixed-open-duplicate', [question, { ...question, id: 'other', prompt: 'A separate decision?' }])
+    await waitForCondition(() => respond.mock.calls.some(call => call[1] === 'mixed-open-duplicate'))
+    expect(parseSentMessages(ws).some(m => m.type === 'permission_request' && m.requestId === 'mixed-open-duplicate')).toBe(false)
+    if (runStatus === 'paused') await store.updateState(sessionId, current => ({ ...current, runStatus }))
+    handleWebSocket.message(ws, JSON.stringify({ type: 'permission_response', requestId: 'first-call', allowed: true,
+      updatedInput: { questions: [question], answers: { framing: 'Yes' } } }))
+    await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'permission_response_ack' && m.requestId === 'first-call'))
+    expect((await store.readState(sessionId)).state?.runStatus).toBe(runStatus)
+    issue('answered-replay', [{ ...question, id: 'new-transport-question-id' }])
+    await waitForCondition(() => respond.mock.calls.some(call => call[1] === 'answered-replay'))
+    expect(respond.mock.calls.find(call => call[1] === 'answered-replay')?.[4]).toMatchObject({ answers: { 'new-transport-question-id': 'Yes' } })
+    expect(parseSentMessages(ws).some(m => m.type === 'permission_request' && m.requestId === 'answered-replay')).toBe(false)
+    const persisted = (await store.readState(sessionId)).state!
+    expect(persisted.runStatus).toBe(runStatus)
+    expect(persisted.runtimeContract?.phaseStates[persisted.activePhaseId!]?.issues).toHaveLength(1)
+    if (runStatus === 'active') {
+      issue('invalid-reask', [{ ...question, reask: { issueId: 'unknown-decision', reason: 'Unbound reask' } }])
+      await waitForCondition(() => respond.mock.calls.some(call => call[1] === 'invalid-reask'))
+      expect(respond.mock.calls.find(call => call[1] === 'invalid-reask')?.[2]).toBe(false)
+      respond.mockImplementation((_session, requestId) => requestId !== 'offline-replay')
+      issue('offline-replay')
+      await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'error' && m.code === 'WORKFLOW_QUESTION_REPLAY_DELIVERY_FAILED'))
+      expect((await store.readState(sessionId)).state?.runStatus).toBe('active')
+      respond.mockReturnValue(true)
+      await store.updateState(sessionId, current => ({ ...current, runStatus: 'waiting_for_user' }))
+      issue('legacy-replayed')
+      await waitForCondition(() => respond.mock.calls.some(call => call[1] === 'legacy-replayed'))
+      expect((await store.readState(sessionId)).state?.runStatus).toBe('active')
+      const other = { ...question, id: 'second-decision', prompt: 'Confirm a separate decision?' }
+      session.pendingPermissionRequests.set('mixed-answered', { requestId: 'mixed-answered', toolName: 'AskUserQuestion', input: { questions: [question, other] } })
+      issue('mixed-answered', [question, other])
+      await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'permission_request' && m.requestId === 'mixed-answered'))
+      const shown = parseSentMessages(ws).find(m => m.type === 'permission_request' && m.requestId === 'mixed-answered') as any
+      expect(shown.input.questions.map((q: any) => q.id)).toEqual(['second-decision'])
+      handleWebSocket.message(ws, JSON.stringify({ type: 'permission_response', requestId: 'mixed-answered', allowed: true,
+        updatedInput: { questions: [other], answers: { 'second-decision': 'No' } } }))
+      await waitForCondition(() => respond.mock.calls.some(call => call[1] === 'mixed-answered'))
+      expect(respond.mock.calls.find(call => call[1] === 'mixed-answered')?.[4]).toMatchObject({ answers: { framing: 'Yes', 'second-decision': 'No' } })
+      session.pendingPermissionRequests.delete('mixed-answered')
+      const { developmentToolCallViolation } = await import('../services/developmentToolExecutionPolicy.js')
+      expect(developmentToolCallViolation('Write', { file_path: '.workflow/proof.md', content: 'Agreed framing' }, persisted)).toBeNull()
+      // Exercise the actual filesystem after the production execution guard.
+      const proof = path.join(isolatedConfigDir, '.workflow', 'proof.md')
+      await fs.mkdir(path.dirname(proof), { recursive: true })
+      await fs.writeFile(proof, 'Agreed framing')
+      expect(await fs.readFile(proof, 'utf8')).toBe('Agreed framing')
+      const firstIssue = persisted.runtimeContract!.phaseStates[persisted.activePhaseId!]!.issues[0]!
+      issue('user-requested-reask', [{ ...question, reask: { issueId: firstIssue.id, reason: 'User explicitly requested another choice.' } }])
+      await waitForCondition(() => parseSentMessages(ws).some(m => m.type === 'permission_request' && m.requestId === 'user-requested-reask'))
+      const reasked = (await store.readState(sessionId)).state!
+      expect(reasked.runtimeContract!.phaseStates[reasked.activePhaseId!]!.issues).toHaveLength(3)
+      expect(reasked.runtimeContract!.phaseStates[reasked.activePhaseId!]!.issues[0]!.answer).toMatchObject({ framing: 'Yes' })
+      expect(reasked.runtimeContract!.phaseStates[reasked.activePhaseId!]!.issues[2]!.decisionRound).toBe(1)
+    }
+  } finally { handleWebSocket.close(ws, 1000, 'test complete'); (conversationService as any).sessions.delete(sessionId) }
 })
 
 it.each([false, true])('persists an upgraded Expert binding only with an owning workspace (workspace=%s)', async hasWorkspace => {

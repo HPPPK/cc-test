@@ -17,6 +17,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  await new WorkflowPreviewService().stopPreview(baseWorkflowState(tmpDir))
   if (previousConfigDir === undefined) {
     delete process.env.CLAUDE_CONFIG_DIR
   } else {
@@ -82,6 +83,17 @@ function baseWorkflowState(workspaceRoot: string): WorkflowSessionState {
 }
 
 describe('WorkflowPreviewService', () => {
+  test('starts a zero-dependency HTML project through the same managed preview controls', async () => {
+    await fs.writeFile(path.join(tmpDir, 'index.html'), '<h1>Native managed preview</h1>')
+    const service = new WorkflowPreviewService()
+    const started = await service.startPreview(baseWorkflowState(tmpDir))
+    try {
+      expect(started.preview).toMatchObject({ status: 'running', processOwner: 'workflow', dbStatus: 'not-required' })
+      expect(started.preview.pid).toBeUndefined()
+      expect(await (await fetch(started.preview.detectedUrl!)).text()).toContain('Native managed preview')
+    } finally { await service.stopPreview(started.state) }
+    await expect(fetch(started.preview.detectedUrl!)).rejects.toThrow()
+  })
   test('starts the preview with a hidden console while retaining its scoped process configuration', async () => {
     const workspaceRoot = await fs.mkdtemp(path.join(tmpDir, 'hidden-preview-'))
     const child = new childProcess.ChildProcess()
@@ -90,14 +102,14 @@ describe('WorkflowPreviewService', () => {
     })
     const spawn = spyOn(childProcess, 'spawn').mockReturnValue(child)
     try {
-      const service = new WorkflowPreviewService()
+      const service = new WorkflowPreviewService({ readinessTimeoutMs: 0 })
       const started = await service.startPreview(baseWorkflowState(workspaceRoot), { command: 'fixture-preview' })
       const options = spawn.mock.calls[0]?.[1] as childProcess.SpawnOptions
       expect({ command: spawn.mock.calls[0]?.[0], cwd: options?.cwd, shell: options?.shell,
         detached: options?.detached, windowsHide: options?.windowsHide, forceColor: options?.env?.FORCE_COLOR }).toEqual({
-        command: 'fixture-preview', cwd: workspaceRoot, shell: true, detached: true, windowsHide: true, forceColor: '0',
+        command: 'fixture-preview', cwd: workspaceRoot, shell: true, detached: process.platform !== 'win32', windowsHide: true, forceColor: '0',
       })
-      expect(started.preview).toMatchObject({ status: 'running', command: 'fixture-preview', processOwner: 'workflow' })
+      expect(started.preview).toMatchObject({ status: 'starting', command: 'fixture-preview', processOwner: 'workflow' })
     } finally {
       child.emit('exit', 0, null)
       spawn.mockRestore()
@@ -107,12 +119,10 @@ describe('WorkflowPreviewService', () => {
   test('starts and stops a workflow-owned local preview while preserving a run-preview artifact', async () => {
     const workspaceRoot = await fs.mkdtemp(path.join(tmpDir, 'workspace-'))
     const service = new WorkflowPreviewService()
-    const command = `${process.execPath} -e "console.log('preview-ready'); setInterval(() => {}, 1000)"`
+    const command = `${process.execPath} -e "require('http').createServer((q,r)=>r.end('preview-ready')).listen(0,'127.0.0.1',function(){console.log('http://127.0.0.1:'+this.address().port+'/')})"`
 
     const started = await service.startPreview(baseWorkflowState(workspaceRoot), {
       command,
-      detectedUrl: 'http://127.0.0.1:5173',
-      detectedPort: 5173,
     })
 
     expect(started.preview.status).toBe('running')
@@ -122,9 +132,9 @@ describe('WorkflowPreviewService', () => {
     expect(started.state.preview).toMatchObject({
       status: 'running',
       command,
-      detectedUrl: 'http://127.0.0.1:5173',
-      detectedPort: 5173,
     })
+    expect(started.preview.detectedUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
+    expect(await (await fetch(started.preview.detectedUrl!)).text()).toBe('preview-ready')
     expect(started.state.workflowRuns?.[0]?.artifacts).toContainEqual(
       expect.objectContaining({
         id: 'run-preview',
@@ -142,6 +152,14 @@ describe('WorkflowPreviewService', () => {
       id: 'run-preview',
       filename: 'run-preview.md',
     })
+  })
+
+  test('never reports an exited startup command or a non-local URL as a ready page', async () => {
+    const service = new WorkflowPreviewService({ readinessTimeoutMs: 1000 })
+    const stopped = await service.startPreview(baseWorkflowState(tmpDir), { command: `${process.execPath} -e "process.exit(3)"` })
+    expect(stopped.preview.status).toBe('failed')
+    expect(stopped.preview.error).toContain('exited')
+    await expect(service.startPreview(baseWorkflowState(tmpDir), { command: 'unused', detectedUrl: 'https://example.com/' })).rejects.toThrow('loopback')
   })
 
   test('does not kill untracked external PIDs from persisted preview state', async () => {

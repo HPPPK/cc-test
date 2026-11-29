@@ -1297,6 +1297,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
     }
   }
 
+  const ensureRuntimeElapsedClock = (sessionId: string) => {
+    const session = get().sessions[sessionId]
+    if (!session || session.elapsedTimer || isLocallyStopped(session)) return
+    const timer = setInterval(() => {
+      set((state) => ({ sessions: updateSessionIn(state.sessions, sessionId, current => ({ elapsedSeconds: current.elapsedSeconds + 1 })) }))
+    }, 1000)
+    set((state) => ({ sessions: updateSessionIn(state.sessions, sessionId, () => ({ elapsedTimer: timer, elapsedSeconds: 0 })) }))
+  }
+
   const submitNextQueuedMessage = (sessionId: string): boolean => {
     const queued = peekQueuedOutboundUserMessage(sessionId)
     const session = get().sessions[sessionId]
@@ -2037,6 +2046,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
           useTabStore.getState().updateTabStatus(sessionId, 'idle')
           break
         }
+        if (['thinking', 'streaming', 'tool_executing'].includes(msg.state)) ensureRuntimeElapsedClock(sessionId)
         update((session) => {
           const afterDelta = appendLiveStreamText(sessionId, session, consumePendingDelta(sessionId), Date.now())
           const settled = msg.state === 'idle'
@@ -2094,6 +2104,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         if (isLocallyStopped(get().sessions[sessionId])) break
         const session = get().sessions[sessionId]
         if (!session) break
+        ensureRuntimeElapsedClock(sessionId)
         const afterDelta = appendLiveStreamText(sessionId, session, consumePendingDelta(sessionId), Date.now())
         const settled = msg.blockType === 'text'
           ? afterDelta
@@ -2155,6 +2166,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       case 'thinking':
         if (isLocallyStopped(get().sessions[sessionId])) break
         if (!get().sessions[sessionId]) break
+        ensureRuntimeElapsedClock(sessionId)
         queueAuxiliaryDelta(sessionId, 'thinking', msg.text, (text) => {
           if (isLocallyStopped(get().sessions[sessionId])) return
           update((s) => {
@@ -2678,6 +2690,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
                 session.backgroundAgentTasks ?? {},
                 taskEvent,
                 now,
+                msg.subtype === 'task_started',
               )
               const task = backgroundAgentTasks[taskEvent.taskId]
               return {
@@ -2928,6 +2941,7 @@ function upsertBackgroundAgentTask(
   current: Record<string, BackgroundAgentTask>,
   event: Partial<BackgroundAgentTask> & Pick<BackgroundAgentTask, 'taskId' | 'status'>,
   now: number,
+  started = false,
 ): Record<string, BackgroundAgentTask> {
   const existingKey = current[event.taskId]
     ? event.taskId
@@ -2936,6 +2950,11 @@ function upsertBackgroundAgentTask(
         key === event.toolUseId || current[key]?.toolUseId === event.toolUseId)
       : undefined
   const existing = existingKey ? current[existingKey] : undefined
+  const terminal = existing && ['completed', 'failed', 'stopped', 'blocked'].includes(existing.status)
+  const restart = Boolean(terminal && started && event.toolUseId && event.toolUseId !== existing?.toolUseId)
+  // A late progress frame cannot resurrect a terminal attempt. A new task_started
+  // with a new owning call is an explicit attempt, not that stale progress.
+  if (terminal && !restart && ['queued', 'running'].includes(event.status)) return current
   const next = { ...current }
   if (existingKey && existingKey !== event.taskId) {
     delete next[existingKey]
@@ -2956,7 +2975,7 @@ function upsertBackgroundAgentTask(
       summary: event.summary ?? existing?.summary,
       lastToolName: event.lastToolName ?? existing?.lastToolName,
       outputFile: event.outputFile ?? existing?.outputFile,
-      usage: event.usage ?? existing?.usage,
+      usage: event.usage ?? (restart ? undefined : existing?.usage),
       workflowTaskId: event.workflowTaskId ?? existing?.workflowTaskId,
       executionMode: event.executionMode ?? existing?.executionMode,
       writeScopes: event.writeScopes ?? existing?.writeScopes,
@@ -2964,7 +2983,7 @@ function upsertBackgroundAgentTask(
       worktreeIsolation: event.worktreeIsolation ?? existing?.worktreeIsolation,
       worktreePath: event.worktreePath ?? existing?.worktreePath,
       worktreeBranch: event.worktreeBranch ?? existing?.worktreeBranch,
-      startedAt: existing?.startedAt ?? now,
+      startedAt: restart ? now : existing?.startedAt ?? now,
       updatedAt: now,
     },
   }

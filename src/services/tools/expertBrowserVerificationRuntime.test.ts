@@ -42,6 +42,20 @@ const enabledEnv = {
 } as NodeJS.ProcessEnv
 
 describe('coordinateExpertBrowserVerification', () => {
+  test('workflow-only public env waits for the host and resumes the same page after explicit completion', async () => {
+    let resumeInput: unknown
+    let requestedSession: unknown
+    const result = await coordinateExpertBrowserVerification<VerificationFixtureData>({
+      toolName: 'Playwright', result: captchaResult,
+      input: { actions: [{ type: 'navigate', url: captchaResult.data.url }, { type: 'extract' }] },
+      resume: async input => { resumeInput = input; return { data: { url: captchaResult.data.url, text: 'Readable source', accessLimited: false } } },
+      env: { CC_JIANGXIA_PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF: '1', CC_JIANGXIA_PUBLIC_WEB_SESSION_ID: 'workflow-public', CC_JIANGXIA_DESKTOP_SERVER_URL: 'http://127.0.0.1:3456' },
+      fetchImpl: withFetchPreconnect(async (_url, init) => { requestedSession = JSON.parse(String(init?.body)).sessionId; expect(resumeInput).toBeUndefined(); return Response.json({ resolution: 'verification_completed' }) }),
+    })
+    expect(requestedSession).toBe('workflow-public')
+    expect(resumeInput).toMatchObject({ verification_resolution: 'verified', actions: [{ type: 'extract' }] })
+    expect(result.data.text).toBe('Readable source')
+  })
   test('preserves the original diagnostic snapshot in final history and ledger after verified and fallback continuations', async () => {
     const browserDiagnostics: BrowserDiagnostics = { observation: 'unactionable', observedAt: '2026-11-11T00:00:00Z', readyState: 'complete', widgetCount: 0, visibleControlCount: 0, inspectedFrames: 1, inspectionIncomplete: false, mainDocumentStatus: 429, events: [{ kind: 'requestfailed', resource: 'verification', code: 'ERR_BLOCKED_BY_CLIENT' }], droppedEvents: 0 }
     type Output = Parameters<typeof PlaywrightTool.mapToolResultToToolResultBlockParam>[0]

@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import {
   BUNDLED_BRAINSTORMING_REFERENCE_ID,
   loadBundledBrainstormingFallback,
+  loadWorkflowBindingContracts,
 } from './workflowBrainstormingFallback.js'
 import type { WorkflowPhaseSkillCatalogEntry } from './workflowPhaseSkillResolver.js'
 
@@ -33,6 +34,14 @@ function catalogEntry(sourcePath: string, source: WorkflowPhaseSkillCatalogEntry
 }
 
 describe('workflow brainstorming fallback', () => {
+  test('loads only active workflow bindings from their selected pack as inline contracts', async () => {
+    const sourcePath = await writeSkill('# Local preview\nUse managed Start App and Stop App.')
+    const entry = { name: 'workflow:local-preview-runner', source: 'managed', packId: 'selected', sourcePath } as WorkflowPhaseSkillCatalogEntry
+    expect(await loadWorkflowBindingContracts([entry], ['workflow:local-preview-runner'], 'selected'))
+      .toEqual([{ id: 'workflow:local-preview-runner', content: '# Local preview\nUse managed Start App and Stop App.' }])
+    expect(await loadWorkflowBindingContracts([entry], ['workflow:local-preview-runner'], 'other')).toEqual([])
+    expect(await loadWorkflowBindingContracts([entry], [], 'selected')).toEqual([])
+  })
   test('loads the complete bundled SKILL.md only from the bundled catalog entry', async () => {
     const bundledSkill = await writeSkill('# Brainstorming Ideas Into Designs\n\n<HARD-GATE>\nWait for approval.\n</HARD-GATE>')
     const userSkill = await writeSkill('# User override')

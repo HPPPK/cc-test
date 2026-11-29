@@ -13,9 +13,9 @@ Install root dependencies with `bun install`, then install desktop dependencies 
 - `cd desktop && bun run build`: type-check and produce a production web build.
 - `cd desktop && bun run test`: run Vitest suites.
 - `cd desktop && bun run lint`: run TypeScript no-emit checks.
-- `bun run verify`: one-command local PR verification entrypoint for contributors and AI coding agents; equivalent to `bun run quality:pr`.
+- `bun run verify`: one-command full local verification entrypoint; equivalent to `bun run quality:verify`. It checks implementation quality without granting merge approval.
 - `bun run quality:providers`: list configured provider/model selectors for live agent baselines.
-- `bun run quality:pr`: run the local PR quality gate and write markdown, JSON, JUnit, and per-lane logs under `artifacts/quality-runs/`, plus coverage reports under `artifacts/coverage/`.
+- `bun run quality:pr`: check the complete PR range and merge approval requirements; retain maintainer approval rules even when local verification passed. Reports are written under `artifacts/quality-runs/`, with coverage under `artifacts/coverage/`.
 - `bun run check:quarantine`: validate quarantined tests still have owners, exit criteria, and active review windows.
 - `bun run check:coverage`: run root, desktop, and adapter coverage suites with ratchet enforcement.
 - `bun run quality:smoke --provider-model <provider:model[:label]>`: run only provider live/proxy smoke and desktop agent-browser smoke.
@@ -76,7 +76,8 @@ Every feature, bugfix, and behavior change must ship with proof that matches the
 ## Quality Gate Automation
 Future Coding Agents should run the right local gate themselves before claiming a change is ready. Do not ask the user to manually run the commands unless credentials, local model access, or machine resources are missing.
 
-- Unified local entrypoint: `bun run verify`. This is the command AI coding agents should run before final handoff; it is equivalent to `bun run quality:pr`, does not call real models, and writes `artifacts/quality-runs/<timestamp>/report.md` plus `artifacts/coverage/<timestamp>/coverage-report.md`.
+- Unified local entrypoint: `bun run verify`. This is the command AI coding agents should run before final handoff; it is equivalent to `bun run quality:verify` (`--mode local`), does not call real models, and writes `artifacts/quality-runs/<timestamp>/report.md` plus `artifacts/coverage/<timestamp>/coverage-report.md`. A local pass is not merge or release approval; use `bun run quality:pr` and CI for that decision.
+- Local scope defaults to staged, unstaged and untracked edits when the worktree is dirty. A clean branch compares with its upstream (or matching origin branch), then the main branch if no tracking ref exists. `PR_BASE_REF` explicitly selects a comparison base and includes local edits. Invalid refs or missing comparison history must fail instead of silently falling back. PR/release approval checks retain the complete branch range, and CI retains the actual PR file list.
 - If `bun run verify` fails, do not stop at reporting the failure. Read the latest quality report, identify the failed lane in the Result Matrix, open that lane log under `artifacts/quality-runs/<timestamp>/logs/<lane>.log`, fix the concrete missing tests, coverage failures, lint/type/build errors, docs errors, or native errors, then rerun the narrow check and finally rerun `bun run verify`.
 - For coverage failures, read both `coverage-report.md` and `coverage-report.json`. Fix `changedLines.failures` and `failures` first; treat `targetGaps` as debt signals and make touched areas better. Do not lower `coverage-baseline.json` or `coverage-thresholds.json` unless a maintainer explicitly requested and approved that policy change.
 - For `Path-aware PR checks` failures, add same-area tests for changed production files instead of bypassing the gate. Maintainer overrides such as `allow-missing-tests`, `allow-cli-core-change`, and `allow-coverage-baseline-change` are not valid for ordinary feature work.

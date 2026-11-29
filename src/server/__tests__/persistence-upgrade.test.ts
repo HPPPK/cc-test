@@ -15,6 +15,27 @@ import {
 
 let tempDir: string
 
+test('legacy workflow question bindings migrate additively and idempotently without releasing waits or confirmations', async () => {
+  const { rebuildWorkflowCompletionContract, migrateWorkflowQuestionBindings, getWorkflowQuestionReplay, reconcileWorkflowQuestionReplayWait } = await import('../services/workflowCompletionGate.js')
+  const fixtureRoot = path.join(import.meta.dir, '../services/__fixtures__/workflow-sessions')
+  const state = JSON.parse(await fs.readFile(path.join(fixtureRoot, 'pending-ready-state.json'), 'utf8')) as WorkflowSessionState
+  state.template.id = 'efficient-constrained-dev-debug-workflow-v5'
+  state.templateIdentity!.id = state.template.id
+  const built = rebuildWorkflowCompletionContract(state, state.templateSnapshot!, '2026-11-26T00:00:00Z', 'Fixture')
+  const issue = JSON.parse(await fs.readFile(path.join(fixtureRoot, 'legacy-question-binding.json'), 'utf8'))
+  built.runtimeContract!.phaseStates.specify!.issues = [issue]
+  built.runStatus = 'waiting_for_user'
+  const upgraded = migrateWorkflowQuestionBindings(built)
+  expect(upgraded.runtimeContract!.phaseStates.specify!.issues[0]).toMatchObject({ decisionRound: 0, futureQuestionMetadata: { preserve: true }, answer: { framing: 'Yes' } })
+  expect(typeof upgraded.runtimeContract!.phaseStates.specify!.issues[0]!.questionFingerprint).toBe('string')
+  expect(upgraded.runStatus).toBe('waiting_for_user')
+  expect(upgraded.pendingConfirmation).toEqual(built.pendingConfirmation)
+  expect(migrateWorkflowQuestionBindings(upgraded)).toBe(upgraded)
+  const replay = getWorkflowQuestionReplay(upgraded, [{ ...issue.questionInput.questions[0], id: 'new-framing' }])
+  expect(replay.answers).toEqual({ 'new-framing': 'Yes' })
+  expect(reconcileWorkflowQuestionReplayWait(upgraded, replay.issueIds, '2026-11-26T00:01:00Z')).toBe(upgraded)
+})
+
 test('workflow scope approval forward migration preserves old pending routes and rejects unsupported approval versions', async () => {
   const state = JSON.parse(await fs.readFile(path.join(import.meta.dir, '../services/__fixtures__/workflow-sessions/pending-ready-state.json'), 'utf8')) as WorkflowSessionState
   state.pendingRoute = { routeId: 'legacy-route', phaseId: 'requirements-clarification', fromPhaseId: 'requirements-clarification', targetPhaseId: 'requirements-clarification', intent: 'rework_current_phase', rationale: 'Legacy rework', evidence: [], createdAt: '2026-01-01', requiresConfirmation: true, approvedTargetPhaseId: 'requirements-clarification', status: 'pending' }

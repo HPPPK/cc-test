@@ -70,19 +70,21 @@ function activeSession(runtimeBinding: ExpertRuntimeBinding): ExpertSessionMetad
 }
 
 describe('Expert Runtime tool availability', () => {
-  test('keeps every enabled discovery tool while injecting candidate-URL browser research guidance', () => {
+  test('uses browser discovery and known-URL fetch without API search', () => {
     const runtimeBinding = binding()
     const enabledToolNames = ['AskUserQuestion', 'Read', 'Playwright', 'WebSearch', 'WebFetch']
     const availability = resolveExpertRuntimeToolAvailability(runtimeBinding, enabledToolNames)
 
-    expect(availability.toolNames).toEqual(['AskUserQuestion', 'Read', 'Playwright', 'WebSearch', 'WebFetch'])
-    expect(availability.hostTools.map((tool) => tool.id)).toEqual(['AskUserQuestion', 'Read', 'Playwright', 'WebSearch', 'WebFetch'])
+    expect(availability.toolNames).toEqual(['AskUserQuestion', 'Read', 'Playwright', 'WebFetch'])
+    expect(availability.hostTools.map((tool) => tool.id)).toEqual(['AskUserQuestion', 'Read', 'Playwright', 'WebFetch'])
 
     const instruction = buildExpertRuntimeTurnInstruction(activeSession(runtimeBinding), { enabledToolNames })
     expect(instruction).toContain('- Playwright')
     expect(instruction).toContain('- WebFetch')
-    expect(instruction).toContain('- WebSearch')
-    expect(instruction).toContain('Use WebSearchTool to discover competitor evidence')
+    expect(instruction).not.toContain('- WebSearch')
+    expect(instruction).toContain('Use Playwright public search pages to discover competitor evidence')
+    expect(instruction).not.toContain('Use WebSearchTool to discover competitor evidence')
+    expect(runtimeBinding.skills[0]?.content).toContain('Use WebSearchTool to discover competitor evidence')
     expect(instruction).not.toContain('web discovery is unavailable')
     expect(instruction).toContain('use Playwright with 显式浏览器动作')
     expect(instruction).toContain('open the relevant returned links individually')
@@ -116,7 +118,7 @@ describe('Expert Runtime tool availability', () => {
     })
 
     expect(instruction).not.toContain('- Playwright')
-    expect(instruction).toContain('- WebSearch')
+    expect(instruction).not.toContain('- WebSearch')
     expect(instruction).toContain('Public research limitation: Playwright is not available for this turn.')
     expect(instruction).toContain('Continue with bounded inference or an explicit evidence gap')
     expect(instruction).toContain('Use AskUserQuestion only when missing user-owned product information would materially change scope')
@@ -281,7 +283,7 @@ describe('Expert Runtime tool availability', () => {
       'AskUserQuestion', 'Read', 'Playwright', 'Agent', 'Write',
       'Bash', 'PowerShell', 'Edit', 'MultiEdit', 'NotebookEdit', 'WebSearch',
     ]
-    const templateFillBinding = binding()
+    const templateFillBinding = { ...binding(), expertId: 'other-expert', packId: 'other-expert' }
     templateFillBinding.outputMode = 'template-fill'
 
     expect(resolveExpertRuntimeToolAvailability(templateFillBinding, enabledToolNames).toolNames)
@@ -289,7 +291,7 @@ describe('Expert Runtime tool availability', () => {
     expect(resolveExpertRuntimeToolPolicy(activeSession(templateFillBinding), { enabledToolNames }).disallowedTools)
       .toEqual([])
 
-    const ordinaryToolNames = resolveExpertRuntimeToolAvailability(binding(), enabledToolNames).toolNames
+    const ordinaryToolNames = resolveExpertRuntimeToolAvailability({ ...binding(), expertId: 'other-expert', packId: 'other-expert' }, enabledToolNames).toolNames
     expect(ordinaryToolNames).toEqual(enabledToolNames)
   })
 
@@ -562,7 +564,7 @@ describe('Expert Runtime tool availability', () => {
     })
   })
   test('uses the complete global enabled tool pool for every Expert', () => {
-    const runtimeBinding = binding()
+    const runtimeBinding = { ...binding(), expertId: 'other-expert', packId: 'other-expert' }
     runtimeBinding.hostTools = [{ id: 'Read', name: 'Read', purpose: 'Read supplied files.' }]
     runtimeBinding.tools = []
     const enabledToolNames = ['Read', 'Write', 'Bash', 'Glob', 'Agent', 'WebSearch', 'Edit']
@@ -577,7 +579,7 @@ describe('Expert Runtime tool availability', () => {
 
   test('keeps the complete host pool for a package-local Skills Expert', () => {
     const packageLocalBinding: ExpertRuntimeBinding = {
-      ...binding(),
+      ...binding(), expertId: 'other-expert', packId: 'other-expert',
       runtimePolicy: {
         mode: 'package-local-skills',
         allowedToolNames: [],
@@ -1262,11 +1264,11 @@ test('normalizes CLI advice in a restored legacy output protocol without mutatin
   expect(stored.outputProtocol.content).toContain('cc-jiangxia expert-template-fill')
 })
 
-test('configured API discovery precedes browser search but cannot stand in for page or SERP evidence', () => {
+test('public discovery contract uses browser pages and attributed known URL reads', () => {
   const prompt = buildExpertRuntimeTurnInstruction(activeSession(binding()), { enabledToolNames: ['Read', 'Write', 'Agent', 'WebSearch', 'Playwright'] })!
-  expect(prompt).toContain('Prefer WebSearch for candidate-link discovery')
-  expect(prompt).toContain('API search results are not Google/Baidu SERP evidence')
-  expect(prompt).toContain('original pages with Playwright')
+  expect(prompt).toContain('Playwright discovers sources through public search pages')
+  expect(prompt).toContain('Do not use WebSearch or request a search API Key')
+  expect(prompt).toContain('WebFetch reads a known public URL')
 })
 
 

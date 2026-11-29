@@ -1,6 +1,5 @@
 import { ApiError } from '../middleware/errorHandler.js'
-import { hasActiveExpertRuntime } from '../services/expertRuntimeBindingService.js'
-import { expertRuntimeSessionStore } from '../services/expertRuntimeSessionStore.js'
+import { isPublicBrowserSessionAuthorized } from '../services/publicBrowserAuthorization.js'
 import { expertBrowserActivityService, type ExpertBrowserActivityStatus } from '../services/expertBrowserActivityService.js'
 import { expertHumanVerificationService } from '../services/expertHumanVerificationService.js'
 
@@ -23,11 +22,7 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 async function assertAuthorized(sessionId: string): Promise<void> {
-  const expert = await expertRuntimeSessionStore.get(sessionId)
-  const policy = expert?.runtimeBinding?.researchBrowserPolicy
-  if (!hasActiveExpertRuntime(expert) || policy?.desktopHumanVerificationHandoff !== true || (
-    policy.forceVisiblePlaywright !== true && policy.managedPresentationDefault === undefined
-  )) {
+  if (!await isPublicBrowserSessionAuthorized(sessionId)) {
     throw new ApiError(403, 'The current session is not authorized to publish Expert browser activity.', 'FORBIDDEN')
   }
 }

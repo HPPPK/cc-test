@@ -34,7 +34,9 @@ bun install
 bun run verify
 ```
 
-`bun run verify` 是一键入口，等价于 `bun run quality:pr`。这个门禁不调用真实大模型，适合所有人本地运行。它会先生成 impact report，再按改动范围真实执行被选中的本地门禁：policy、desktop、server、adapters、native、docs、quarantine 和覆盖率。命令失败就说明当前分支还不能提交 PR 或 push。
+`bun run verify` 是完整本地验证入口，等价于 `bun run quality:verify`（`--mode local`），不调用真实大模型。它先生成 impact report，再执行改动相关的 policy、desktop、server、adapters、native、docs、quarantine 和覆盖率检查。测试、类型、构建、覆盖率及缺少同区域测试仍会导致失败；维护者审批要求单独显示。本地通过不等于已获准合并或发布，`bun run quality:pr`、pre-push 和 CI 继续保留审批拦截。
+
+本地有修改时，默认只检查暂存、未暂存及未跟踪文件；干净分支比较跟踪分支或同名 origin 分支，无跟踪引用时回退到主分支。`PR_BASE_REF` 可显式选择基准并包括本地修改；无效引用或比较历史缺失会明确报错，不会悄悄回退。报告列出范围来源与基准。合并检查继续检查完整分支/PR 范围，不混用本地范围。
 
 主质量报告会内嵌当前测试范围、结果矩阵、覆盖率摘要，并链接完整 coverage/JUnit/log artifact：
 
@@ -47,7 +49,7 @@ artifacts/coverage/<timestamp>/coverage-report.md
 artifacts/coverage/<timestamp>/coverage-report.json
 ```
 
-PR 描述里请贴出你实际运行的命令和 summary。`quality:pr` / `quality:verify` 仍然保留给习惯显式质量命名的用户，但推荐文档和 AI prompt 都使用 `bun run verify`。
+PR 描述里请贴出实际运行的命令和 summary。`quality:verify` 是本地验证，`quality:pr` 是合并门禁；不要把本地通过写成审批通过。
 
 覆盖率门禁同时执行四件事：按源码口径统计覆盖率、执行 baseline ratchet、报告 75-80%+ 的目标差距，并对新增/变更的可执行生产代码行执行 changed-line coverage。当前 baseline 记录在 `scripts/quality-gate/coverage-baseline.json`，CI 会优先对比 base branch 的 baseline，新增 PR 不允许覆盖率下降超过允许窗口。`coverage-baseline.json` 或 `coverage-thresholds.json` 变更必须由维护者加 `allow-coverage-baseline-change` 后才能合并。Quarantine 条目必须有 owner、reviewAfter 和 exitCriteria；reviewAfter 过期后默认 server/coverage gate 会阻断，直到维护者处理。
 
@@ -69,7 +71,7 @@ Agent 应按这个顺序处理失败：
 2. 如果是 `Path-aware PR checks` 失败，优先看是否缺同区域测试、是否动了 CLI core、是否动了 coverage policy；不要用 override 绕过普通功能 PR。
 3. 如果是 `Coverage gate` 失败，打开 `artifacts/coverage/<timestamp>/coverage-report.md` 或 `coverage-report.json`，优先修 `changedLines.failures` 和 `failures`；`targetGaps` 是技术债提示，新改动应让触达区域变好。
 4. 如果是 desktop/server/adapters/native/docs 失败，读对应 `artifacts/quality-runs/<timestamp>/logs/<lane>.log`，补测试或修构建，再跑相关窄命令。
-5. 窄命令通过后，最后必须再跑一次 `bun run verify`。只有最终 Summary 是 `failed=0`，才可以说 ready。
+5. 窄命令通过后，最后必须再跑一次 `bun run verify`。本地通过可说明本地验证通过；合并就绪还需要 `quality:pr` 和 CI 的审批结果。
 
 外部参考口径：
 

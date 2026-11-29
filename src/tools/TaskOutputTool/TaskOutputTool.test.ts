@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, test, spyOn } from 'bun:test'
 import type { Message } from '../../types/message.js'
 import { requireFixtureRecord } from '../../server/__tests__/fixtureAssertions.js'
 import { TaskOutputTool } from './TaskOutputTool.js'
@@ -6,11 +6,40 @@ import { createToolContextFixture, customToolSchemaFixture } from '../toolFixtur
 import { terminalAgentReceipts } from '../../utils/task/terminalAgentReceipts.js'
 import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
 import { enqueuePendingNotification, getCommandQueue, resetCommandQueue } from '../../utils/messageQueueManager.js'
+import { drainSdkEvents } from '../../utils/sdkEventQueue.js'
+import { getIsInteractive, setIsInteractive } from '../../bootstrap/state.js'
+
+test('refuses a third unchanged workflow Agent wait and permits new progress', async () => {
+  const originalNow = Date.now.bind(Date)
+  let offset = 0
+  const clock = spyOn(Date, 'now').mockImplementation(() => originalNow() + offset)
+  const id = 'workflow-stall-' + crypto.randomUUID()
+  let state = { workflow: { mode: 'workflow' }, tasks: { [id]: {
+    id, type: 'local_agent', status: 'running', startTime: originalNow(),
+    description: 'Browser validation', progress: { toolUseCount: 1, tokenCount: 100 },
+  } } }
+  const context = { getAppState: () => state } as never
+  try {
+    const input = { task_id: id, block: true, timeout: 1 }
+    await TaskOutputTool.call(input, context, undefined as never, undefined as never)
+    offset = 120_001
+    await expect(TaskOutputTool.call(input, context, undefined as never, undefined as never))
+      .rejects.toThrow('WORKFLOW_TASK_WAIT_STALLED')
+    expect(state.tasks[id].status).toBe('running')
+    state.tasks[id].progress.toolUseCount = 2
+    const result = await TaskOutputTool.call(input, context, undefined as never, undefined as never)
+    expect(result.data.retrieval_status).toBe('timeout')
+  } finally { clock.mockRestore() }
+})
 
 for (const block of [false, true]) test(`acknowledges a successfully retrieved terminal result with block=${block}`, async () => {
   resetCommandQueue()
+  const interactive = getIsInteractive()
+  setIsInteractive(false)
+  drainSdkEvents()
   const taskId = `task-output-ack-${block}`
   let state = { tasks: { [taskId]: { id: taskId, type: 'local_agent', status: 'completed', startTime: 123,
+    toolUseId: `owner-${block}`, endTime: 223, progress: { tokenCount: 12, toolUseCount: 2 },
     description: 'Worker', result: { content: [{ type: 'text', text: 'Actual final result' }] } } } } as any
   enqueuePendingNotification({ mode: 'task-notification', taskNotificationId: taskId, value: 'Unread terminal result' }, { attempt: 123 })
   try {
@@ -20,9 +49,14 @@ for (const block of [false, true]) test(`acknowledges a successfully retrieved t
     } as never, undefined as never, undefined as never)
     expect(response.data).toMatchObject({ retrieval_status: 'success', task: { output: 'Actual final result' } })
     expect(getCommandQueue()).toHaveLength(0)
+    expect(drainSdkEvents()).toContainEqual(expect.objectContaining({
+      subtype: 'task_notification', task_id: taskId, tool_use_id: `owner-${block}`,
+      status: 'completed', result: 'Actual final result',
+      usage: { duration_ms: 100, total_tokens: 12, tool_uses: 2 },
+    }))
     enqueuePendingNotification({ mode: 'task-notification', taskNotificationId: taskId, value: 'Later resumed result' }, { attempt: 124 })
     expect(getCommandQueue()).toHaveLength(1)
-  } finally { resetCommandQueue() }
+  } finally { resetCommandQueue(); drainSdkEvents(); setIsInteractive(interactive) }
 })
 
 test('retrieves only a registered terminal receipt after the live task has been evicted', async () => {

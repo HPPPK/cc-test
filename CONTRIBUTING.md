@@ -14,7 +14,11 @@ bun install
 bun run verify
 ```
 
-`bun run verify` 等价于 `bun run quality:pr`，会根据 impact report 一键执行被选中的 policy、desktop、server、adapters、native、docs、quarantine 和 coverage 门禁。命令非 0 退出就表示当前分支还不能提交 PR 或 push。
+`bun run verify` 等价于 `bun run quality:verify`（`--mode local`），会根据 impact report 执行相关 policy、desktop、server、adapters、native、docs、quarantine 和 coverage 检查。测试、类型、构建、覆盖率或缺少同区域测试都会使本地验证失败。
+
+本地验证与合并审批分别判定。维护者审批要求会单独列在报告中，不会伪装成功能测试失败；本地通过也不授予合并或发布资格。`bun run quality:pr`、pre-push 和 CI 继续执行合并审批规则，不要添加豁免标签来使验证变绿。
+
+默认本地范围是当前未提交修改（含暂存、未暂存、未跟踪文件）；工作区干净时比较跟踪分支或同名 origin 分支，没有跟踪引用时才比较主分支。`PR_BASE_REF` 可显式指定基准并包括本地修改。无效基准、缺少比较历史会报错，不会悄悄改用另一条分支。报告显示实际范围来源和基准。合并检查继续检查完整 PR 范围。
 
 这个门禁会同时生成质量报告和覆盖率报告。主质量报告会内嵌当前测试范围、结果矩阵、覆盖率摘要，并链接完整 coverage/JUnit/log artifact：
 

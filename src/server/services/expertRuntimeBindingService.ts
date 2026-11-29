@@ -1,3 +1,4 @@
+import { PUBLIC_WEB_DISCOVERY_FORBIDDEN_TOOLS, publicWebCapabilityPrompt } from './publicWebCapability.js'
 import { parseResearchSourceLibrary } from './expertResearchSourceLibraryService.js'
 import { renderResearchSourceSelectionCatalog } from './expertResearchSourceSelection.js'
 import { resolveResearchQualityCheckpointPolicy } from './expertResearchQualityCheckpoint.js'
@@ -88,6 +89,7 @@ function resolveBindingToolNames(
   enabledToolNames: Iterable<string>,
 ): string[] {
   const enabled = unique([...enabledToolNames])
+    .filter(name => binding.expertId !== 'commercialization-research-report' || !PUBLIC_WEB_DISCOVERY_FORBIDDEN_TOOLS.includes(name as 'WebSearch'))
   if (isUiuxImageOnlyBinding(binding)) return enabled.filter(name => UIUX_IMAGE_ONLY_TOOLS.some(allowed => allowed === name))
   if (!isPrototypeVisualWorkflow(binding)) return enabled
 
@@ -157,16 +159,17 @@ export function resolveExpertRuntimeToolPolicy(
     : resolveCurrentExpertRuntimeToolNames(options.modelId, declaredEnabledTools)
   return {
     allowedTools,
-    disallowedTools: hasActiveExpertRuntime(expert) && (isUiuxImageOnlyBinding(expert.runtimeBinding) || isPrototypeVisualWorkflow(expert.runtimeBinding))
+    disallowedTools: hasActiveExpertRuntime(expert) && (isUiuxImageOnlyBinding(expert.runtimeBinding) || isPrototypeVisualWorkflow(expert.runtimeBinding) || expert.runtimeBinding.expertId === 'commercialization-research-report')
       ? declaredEnabledTools.filter(name => !allowedTools.includes(name))
       : [],
   }
 }
 
-function adaptSkillContentForRuntime(content: string): string {
+function adaptSkillContentForRuntime(content: string, publicDiscovery = false): string {
   // Existing imported packs may still contain BrowserResearch. Keep its one-way
   // Playwright alias without rewriting other enabled search tools away.
-  return adaptLegacyExpertToolReferences(content)
+  const adapted = adaptLegacyExpertToolReferences(content)
+  return publicDiscovery ? adapted.replace(/Use WebSearchTool to discover/g, 'Use Playwright public search pages to discover') : adapted
 }
 
 function renderRuntimeSkills(binding: ExpertRuntimeBinding): string {
@@ -187,8 +190,8 @@ function renderRuntimeSkills(binding: ExpertRuntimeBinding): string {
       `Source: ${skill.path} (sha256:${skill.sha256})`,
     ].join('\n')
     const content = isStrictVisualWorkflow(binding)
-      ? bounded(adaptSkillContentForRuntime(skill.content), MAX_STRICT_VISUAL_RUNTIME_SKILL_CHARACTERS_PER_SKILL)
-      : adaptSkillContentForRuntime(skill.content)
+      ? bounded(adaptSkillContentForRuntime(skill.content, binding.expertId === 'commercialization-research-report'), MAX_STRICT_VISUAL_RUNTIME_SKILL_CHARACTERS_PER_SKILL)
+      : adaptSkillContentForRuntime(skill.content, binding.expertId === 'commercialization-research-report')
     const catalog = binding.expertId === 'commercialization-research-report' && skill.skillId === 'research-source-library'
       ? renderResearchSourceSelectionCatalog(parseResearchSourceLibrary(skill.content)) : ''
     const section = [header, content, catalog].filter(Boolean).join('\n')
@@ -552,8 +555,8 @@ export function buildExpertRuntimeTurnInstruction(
             ? 'Public research limitation: Playwright is not available for this turn. Do not claim that public pages were checked. ' + researchGapGuidance
             : 'Public research limitation: Playwright is not available for this turn. Do not claim that public pages were checked. Use AskUserQuestion to request a link, screenshot, copied page text, exported page, source file, or permission to retain an evidence gap.',
         ]),
-    ...(binding.expertId === 'commercialization-research-report' && availability.toolNames.includes('WebSearch') ? [
-      'Authoritative discovery routing: Prefer WebSearch for candidate-link discovery when it is available. Use the configured search provider. Relevant retrieved API summaries may be retained as attributed search summaries with original text not verified; open relevant original pages with Playwright when useful for depth or needed to verify original-page claims. API search results are not Google/Baidu SERP evidence, search ranking, advertising observations, demand or verified pricing. Record the real acquisition channel. Browser search remains necessary for actual SERP observations or when API discovery has no useful candidates; do not repeat browser searches for links already found. API quota/timeout errors preserve existing candidates and must not trigger repeated unchanged calls. A pending human verification still pauses ALL research searches, including WebSearch; never use an API to route around the pending user decision.',
+    ...(binding.expertId === 'commercialization-research-report' ? [
+      publicWebCapabilityPrompt({ enabled: true, tools: ['Playwright', 'WebFetch'], presentation: 'assistable_background', humanVerification: true, scope: 'research' }),
     ] : []),
     'Permissions:',
     permissionLines.length ? permissionLines.join('\n') : '- Follow normal desktop permissions.',

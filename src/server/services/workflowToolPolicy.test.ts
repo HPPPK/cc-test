@@ -20,6 +20,17 @@ import {
 
 const SUBMIT_PHASE_COMPLETION_TOOL_NAME = 'submit_phase_completion'
 
+test('local browser is explicit and old snapshots do not gain it from the phase name', () => {
+  const state = { mode: 'workflow', activePhaseId: 'scenario-review', workflowStatus: 'running',
+    templateSnapshot: { phases: [{ id: 'scenario-review', toolPolicy: { allowedTools: ['Read'] } }] } } as WorkflowSessionState
+  expect(workflowToolPolicy.workflowHasLocalBrowser(state)).toBe(false)
+  state.templateSnapshot!.phases[0]!.toolPolicy!.allowedTools!.push('WorkflowBrowser')
+  expect(workflowToolPolicy.workflowHasLocalBrowser(state)).toBe(true)
+  state.templateSnapshot!.phases[0]!.toolPolicy!.disallowedTools = ['WorkflowBrowser']
+  expect(workflowToolPolicy.workflowHasLocalBrowser(state)).toBe(false)
+  expect(workflowToolPolicy.workflowHasLocalBrowser(undefined)).toBe(false)
+})
+
 const WORKING_RIPGREP_STATUS = {
   mode: 'system' as const,
   path: '/usr/local/bin/rg',
@@ -66,6 +77,20 @@ function stateFor(activePhaseId: string | null): WorkflowSessionState {
     status: activePhaseId ? 'running' : 'completed',
   } as WorkflowSessionState
 }
+
+test('public web declaration exposes both read tools and keeps question reasks explicit', () => {
+  const state = stateFor('route-context')
+  state.templateSnapshot = { phases: [{ id: 'route-context', toolPolicy: { allowedTools: ['Read', 'public_web_read'] } }] } as WorkflowSessionState['templateSnapshot']
+  expect(workflowToolPolicy.concreteToolNamesForWorkflowCapability('public_web_read')).toEqual(['Playwright', 'WebFetch'])
+  const denied = getWorkflowPhaseDisallowedToolsWithWorkingSearch(state)
+  expect(denied).not.toContain('Playwright')
+  expect(denied).not.toContain('WebFetch')
+  expect(denied).toContain('WebSearch')
+  const prompt = requireWorkflowPromptToolGuidance()(state)
+  expect(prompt).toContain('Repeated answered questions reuse the saved answer')
+  expect(prompt).toContain('q.reask=')
+  expect(prompt).toContain('Playwright discovers sources')
+})
 
 const ACTION_POLICY_BY_PHASE_ID = {
   'requirements-clarification': {

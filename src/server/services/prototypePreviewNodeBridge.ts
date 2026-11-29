@@ -4,6 +4,7 @@ import path from 'node:path'
 import { getJiangxiaEnvValue } from '../../utils/appIdentity.js'
 import { resolvePlaywrightExecutablePath } from '../../tools/PlaywrightTool/runtime.js'
 import type { PrototypePreviewReceipt } from './prototypePreviewService.js'
+import type { WorkflowBrowserInput, validateWorkflowInBrowser } from './workflowBrowserValidation.js'
 
 export const PROTOTYPE_PREVIEW_RUNNER = 'prototype-preview-runner.cjs'
 let developmentRunnerBuild: Promise<string> | undefined
@@ -25,6 +26,14 @@ async function runnerPath(): Promise<string> {
 }
 
 export async function runPrototypePreviewWithNode(options: { workDir: string; fidelity?: 'low' | 'mid' | 'high'; screenId?: string; signal?: AbortSignal }): Promise<PrototypePreviewReceipt> {
+  return runBrowserJob<PrototypePreviewReceipt>(options)
+}
+
+export async function runWorkflowBrowserWithNode(options: { workDir: string; input: WorkflowBrowserInput; signal?: AbortSignal }): Promise<Awaited<ReturnType<typeof validateWorkflowInBrowser>>> {
+  return runBrowserJob({ workDir: options.workDir, workflowValidation: options.input, signal: options.signal })
+}
+
+async function runBrowserJob<T>(options: { workDir: string; fidelity?: 'low' | 'mid' | 'high'; screenId?: string; workflowValidation?: WorkflowBrowserInput; signal?: AbortSignal }): Promise<T> {
   const executablePath = getJiangxiaEnvValue('VISUAL_QA_BROWSER_EXECUTABLE') || resolvePlaywrightExecutablePath()
   if (!executablePath) throw new Error('PROTOTYPE_BROWSER_UNAVAILABLE: no approved installed Chromium')
   options.signal?.throwIfAborted()
@@ -43,11 +52,11 @@ export async function runPrototypePreviewWithNode(options: { workDir: string; fi
   options.signal?.addEventListener('abort', abort, { once: true })
   const timeout = setTimeout(abort, 110_000)
   try {
-    proc.stdin.write(JSON.stringify({ workDir: options.workDir, fidelity: options.fidelity || 'high', screenId: options.screenId, executablePath }) + '\n')
+    proc.stdin.write(JSON.stringify({ workDir: options.workDir, fidelity: options.fidelity || 'high', screenId: options.screenId, executablePath, workflowValidation: options.workflowValidation }) + '\n')
     proc.stdin.flush()
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
     options.signal?.throwIfAborted()
-    let result: { receipt?: PrototypePreviewReceipt; error?: string }
+    let result: { receipt?: T; error?: string }
     try { result = JSON.parse(stdout) } catch { throw new Error('PROTOTYPE_PREVIEW_RUNNER_FAILED: ' + stderr.slice(-2000)) }
     if (code !== 0 || !result.receipt) throw new Error(result.error || 'PROTOTYPE_PREVIEW_RUNNER_FAILED')
     return result.receipt

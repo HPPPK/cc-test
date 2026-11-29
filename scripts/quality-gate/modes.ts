@@ -229,14 +229,15 @@ export function lanesForMode(mode: QualityGateMode, baselineTargets: BaselineTar
   }
 
   // Filter lanes for the requested mode and apply mode-specific properties
-  const filteredLanes = lanes.filter((lane) => lane.requiredForModes.includes(mode))
+  const filteredLanes = lanes.filter((lane) => lane.requiredForModes.includes(mode === 'local' ? 'pr' : mode))
+    .map(lane => mode === 'local' ? { ...lane, requiredForModes: [...lane.requiredForModes, 'local' as const] } : lane)
 
   // Set coverageMode based on mode:
   // - PR mode uses 'changed-line' coverage for faster feedback
   // - Baseline and release modes use 'full' coverage for complete verification
   for (const lane of filteredLanes) {
     if (lane.id === 'coverage') {
-      lane.coverageMode = mode === 'pr' ? 'changed-line' : 'full'
+      lane.coverageMode = mode === 'pr' || mode === 'local' ? 'changed-line' : 'full'
     }
   }
 

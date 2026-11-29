@@ -904,6 +904,11 @@ export type WorkflowPhaseIssue = {
   question?: string
   blockingReason: string
   questionRequestId?: string
+  /** Additive question binding upgrade: absent legacy rounds are round zero. */
+  questionFingerprint?: string
+  decisionRound?: number
+  supersedesIssueId?: string
+  reaskReason?: string
   questionId?: string
   toolUseId?: string
   createdStateVersion: number

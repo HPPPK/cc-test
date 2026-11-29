@@ -6,7 +6,6 @@ import type { Attachment } from 'src/utils/attachments.js';
 import type { NullRenderingAttachmentType } from './nullRenderingAttachments.js';
 import { useAppState } from '../../state/AppState.js';
 import { getDisplayPath } from 'src/utils/file.js';
-import { formatFileSize } from 'src/utils/format.js';
 import { MessageResponse } from '../MessageResponse.js';
 import { basename, sep } from 'path';
 import { UserTextMessage } from './UserTextMessage.js';
@@ -27,6 +26,7 @@ import { CtrlOToExpand } from '../CtrlOToExpand.js';
 import { FilePathLink } from '../FilePathLink.js';
 import { feature } from 'bun:bundle';
 import { useSelectedMessageBg } from '../messageActions.js';
+import { attachmentReadSummary } from './attachmentReadSummary.js';
 type Props = {
   addMargin: boolean;
   attachment: Attachment;
@@ -130,20 +130,9 @@ export function AttachmentMessage({
         </Line>;
     case 'file':
     case 'already_read_file':
-      if (attachment.content.type === 'notebook') {
-        return <Line>
-            Read <Text bold>{attachment.displayPath}</Text> (
-            {attachment.content.file.cells.length} cells)
-          </Line>;
-      }
-      if (attachment.content.type === 'file_unchanged') {
-        return <Line>
-            Read <Text bold>{attachment.displayPath}</Text> (unchanged)
-          </Line>;
-      }
       return <Line>
           Read <Text bold>{attachment.displayPath}</Text> (
-          {attachment.content.type === 'text' ? `${attachment.content.file.numLines}${attachment.truncated ? '+' : ''} lines` : formatFileSize(attachment.content.file.originalSize)}
+          {attachmentReadSummary(attachment.content, attachment.truncated)}
           )
         </Line>;
     case 'compact_file_reference':

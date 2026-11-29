@@ -10,6 +10,11 @@ import {
   recordAskUserQuestionAnswer,
   recordAskUserQuestionIssue,
   recalculateWorkflowCompletionEligibility,
+  getWorkflowQuestionReplay,
+  getWorkflowQuestionReaskViolation,
+  hasOpenWorkflowQuestionReplay,
+  reconcileWorkflowQuestionReplayWait,
+  migrateWorkflowQuestionBindings,
 } from './workflowCompletionGate.js'
 import type { WorkflowSessionState, WorkflowTemplate } from './workflowTypes.js'
 
@@ -64,6 +69,104 @@ function legacyState(): WorkflowSessionState {
 }
 
 describe('workflow completion contract', () => {
+  test('historical pause or stop evidence prevents repairing an overwritten question wait until an explicit resume', () => {
+    const base = rebuildWorkflowCompletionContract(legacyState(), template(), NOW, 'Fixture')
+    base.templateIdentity!.id = 'efficient-constrained-dev-debug-workflow-v5'
+    const question = { id: 'framing', prompt: 'Confirm framing?' }
+    const waiting = recordAskUserQuestionIssue(base, { requestId: 'first', questions: [question], now: NOW })
+    for (const decision of ['paused', 'stopped', 'cancelled'] as const) {
+      const protectedWait = { ...waiting, transitionHistory: [{ transitionId: decision, fromPhaseId: PHASE_ID,
+        toPhaseId: PHASE_ID, authority: 'system' as const, decision, completionCheckId: null, createdAt: NOW }] }
+      const answered = recordAskUserQuestionAnswer(protectedWait, { requestId: 'first', answers: { framing: 'Yes' }, now: NOW })
+      const replay = getWorkflowQuestionReplay(answered, [question])
+      expect(answered.runStatus).toBe('waiting_for_user')
+      expect(reconcileWorkflowQuestionReplayWait(answered, replay.issueIds, NOW)).toBe(answered)
+      const resumed = { ...answered, transitionHistory: [...answered.transitionHistory,
+        { ...protectedWait.transitionHistory[0]!, transitionId: 'resume', decision: 'resumed' as const }] }
+      expect(reconcileWorkflowQuestionReplayWait(resumed, replay.issueIds, NOW).runStatus).toBe('active')
+      const retried = { ...answered, transitionHistory: [...answered.transitionHistory,
+        { ...protectedWait.transitionHistory[0]!, transitionId: 'retry', decision: undefined, action: 'retry' as const, result: 'accepted' as const }] }
+      expect(reconcileWorkflowQuestionReplayWait(retried, replay.issueIds, NOW).runStatus).toBe('active')
+    }
+    const pausedRun = { ...waiting, activeWorkflowRunId: 'paused-run', workflowRuns: [{
+      id: 'paused-run', templateId: base.templateIdentity!.id, status: 'paused' as const,
+      currentPhaseId: PHASE_ID, artifacts: [], history: [], createdAt: NOW, updatedAt: NOW,
+    }] }
+    const answered = recordAskUserQuestionAnswer(pausedRun, { requestId: 'first', answers: { framing: 'Yes' }, now: NOW })
+    expect(answered.runStatus).toBe('waiting_for_user')
+    expect(reconcileWorkflowQuestionReplayWait(answered, getWorkflowQuestionReplay(answered, [question]).issueIds, NOW)).toBe(answered)
+  })
+  test('a failed unanswered card can be retried without colliding with its stale stable ID', () => {
+    const base = rebuildWorkflowCompletionContract(legacyState(), template(), NOW, 'Fixture')
+    base.templateIdentity!.id = 'efficient-constrained-dev-debug-workflow-v5'
+    const question = { id: 'framing', prompt: 'Confirm framing?' }
+    const first = recordAskUserQuestionIssue(base, { requestId: 'failed', questions: [question], now: NOW })
+    const stale = markAskUserQuestionIssuesStale(first, { requestId: 'failed', now: NOW, rationale: 'Delivery failed.' })
+    const retry = recordAskUserQuestionIssue(stale, { requestId: 'retry', questions: [question], now: NOW })
+    expect(retry.runtimeContract!.phaseStates[PHASE_ID]!.issues).toHaveLength(2)
+    expect(retry.runtimeContract!.phaseStates[PHASE_ID]!.issues[1]).toMatchObject({ status: 'open', questionRequestId: 'retry', decisionRound: 0 })
+  })
+  test('question replay maps IDs, retains unknown questions, validates reasks and recovers only evidenced question waits', () => {
+    const base = rebuildWorkflowCompletionContract(legacyState(), template(), NOW, 'Fixture')
+    base.templateIdentity!.id = 'efficient-constrained-dev-debug-workflow-v5'
+    const question = { id: 'framing', prompt: 'Confirm framing?', blocksCompletion: true }
+    const issued = recordAskUserQuestionIssue(base, { requestId: 'first', questions: [question], now: NOW })
+    expect(hasOpenWorkflowQuestionReplay(issued, [question])).toBe(true)
+    expect(getWorkflowQuestionReplay(issued, [question]).questions).toEqual([question])
+    expect(getWorkflowQuestionReaskViolation(issued, [{ ...question, reask: { issueId: 'missing', reason: '' } }])).toContain('REASK_INVALID')
+    const answered = recordAskUserQuestionAnswer(issued, { requestId: 'first', answers: { framing: 'Yes' }, now: NOW })
+    const issue = answered.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!
+    const replay = getWorkflowQuestionReplay(answered, [{ ...question, id: 'changed-id' }, { id: 'separate', prompt: 'Another decision?' }])
+    expect(replay.answers).toEqual({ 'changed-id': 'Yes' })
+    expect(replay.questions).toHaveLength(1)
+    expect(getWorkflowQuestionReaskViolation(answered, [{ ...question, reask: { issueId: issue.id, reason: 'User changed direction.' } }])).toBeNull()
+    const broken = { ...answered, runStatus: 'waiting_for_user' as const }
+    expect(reconcileWorkflowQuestionReplayWait(broken, [issue.id], NOW).runStatus).toBe('active')
+    expect(reconcileWorkflowQuestionReplayWait(broken, ['unproven'], NOW)).toBe(broken)
+    const noAudit = { ...broken, runtimeContract: { ...broken.runtimeContract!, audit: [] } }
+    expect(reconcileWorkflowQuestionReplayWait(noAudit, [issue.id], NOW)).toBe(noAudit)
+    for (const runStatus of ['paused', 'stopped', 'blocked'] as const) {
+      const controlled = { ...broken, runStatus }
+      expect(reconcileWorkflowQuestionReplayWait(controlled, [issue.id], NOW)).toBe(controlled)
+    }
+    const old = structuredClone(answered)
+    delete old.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!.decisionRound
+    delete old.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!.questionFingerprint
+    const migrated = migrateWorkflowQuestionBindings(old)
+    expect(migrated.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!.decisionRound).toBe(0)
+    expect(migrateWorkflowQuestionBindings(migrated)).toBe(migrated)
+  })
+  test('an answered identical question replay never recreates an execution wait', () => {
+    const base = rebuildWorkflowCompletionContract(legacyState(), template(), NOW, 'Fixture')
+    base.templateIdentity!.id = 'efficient-constrained-dev-debug-workflow-v5'
+    const question = { id: 'framing', prompt: 'Confirm framing?', choices: [{ label: 'Yes' }, { label: 'No' }] }
+    const issued = recordAskUserQuestionIssue(base, { requestId: 'first', questions: [question], now: NOW })
+    const answered = recordAskUserQuestionAnswer(issued, { requestId: 'first', answers: { framing: 'Yes' }, now: NOW })
+    const replay = recordAskUserQuestionIssue(answered, { requestId: 'second', questions: [question], now: NOW })
+    expect(replay.runStatus).toBe('active')
+    expect(replay.runtimeContract!.phaseStates[PHASE_ID]!.issues).toHaveLength(1)
+  })
+
+  test.each(['paused', 'stopped', 'blocked', 'cancelled'] as const)('question answers preserve a real %s execution boundary', runStatus => {
+    const base = rebuildWorkflowCompletionContract(legacyState(), template(), NOW, 'Fixture')
+    const issued = recordAskUserQuestionIssue(base, { requestId: 'question', questions: [{ id: 'framing', prompt: 'Confirm?' }], now: NOW })
+    const answered = recordAskUserQuestionAnswer({ ...issued, runStatus }, { requestId: 'question', answers: { framing: 'Yes' }, now: NOW })
+    expect(answered.runStatus).toBe(runStatus)
+  })
+
+  test('explicit reasking retains the previous decision and creates a new round', () => {
+    const base = rebuildWorkflowCompletionContract(legacyState(), template(), NOW, 'Fixture')
+    base.templateIdentity!.id = 'efficient-constrained-dev-debug-workflow-v5'
+    const question = { id: 'framing', prompt: 'Confirm framing?' }
+    const issued = recordAskUserQuestionIssue(base, { requestId: 'first', questions: [question], now: NOW })
+    const answered = recordAskUserQuestionAnswer(issued, { requestId: 'first', answers: { framing: 'Yes' }, now: NOW })
+    const issue = answered.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!
+    const reasked = recordAskUserQuestionIssue(answered, { requestId: 'second', questions: [{ ...question, reask: { issueId: issue.id, reason: 'User requested a new decision.' } }], now: NOW })
+    expect(reasked.runtimeContract!.phaseStates[PHASE_ID]!.issues).toHaveLength(2)
+    expect(reasked.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!.answer).toEqual({ framing: 'Yes' })
+    expect(reasked.runtimeContract!.phaseStates[PHASE_ID]!.issues[1]).toMatchObject({ decisionRound: 1, supersedesIssueId: issue.id, status: 'open' })
+  })
+
   test('migrates legacy state fail-closed and requires an explicit rebuild and verified work', () => {
     const migrated = migrateWorkflowRuntimeContract(legacyState(), template(), NOW)
 
@@ -235,9 +338,9 @@ describe('workflow completion contract', () => {
     expect(state.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]).toMatchObject({
       id: firstIssue.id,
       questionRequestId: 'question-first',
-      questionFingerprint: expect.any(String),
       status: 'open',
     })
+    expect(typeof state.runtimeContract!.phaseStates[PHASE_ID]!.issues[0]!.questionFingerprint).toBe('string')
 
     state = recordAskUserQuestionAnswer(state, {
       requestId: 'question-first',

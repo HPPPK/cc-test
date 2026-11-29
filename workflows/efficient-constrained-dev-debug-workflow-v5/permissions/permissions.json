@@ -16,7 +16,8 @@
               "AskUserQuestion",
               "workflow_template_authoring",
               "submit_phase_completion",
-              "request_workflow_route"
+              "request_workflow_route",
+              "public_web_read"
             ],
             "disallowedTools": [
               "NotebookEdit",
@@ -32,7 +33,8 @@
               "question",
               "workspace-validation",
               "source-material-identification",
-              "app-framing"
+              "app-framing",
+              "public_web_read"
             ],
             "forbiddenActions": [
               "production edits",
@@ -69,7 +71,8 @@
                 "AskUserQuestion",
                 "workflow_template_authoring",
                 "submit_phase_completion",
-                "request_workflow_route"
+                "request_workflow_route",
+                "public_web_read"
               ],
               "forbidden": [
                 "NotebookEdit",
@@ -83,7 +86,6 @@
                 "migrations",
                 "seedOverwrite",
                 "delete",
-                "network",
                 "deploy"
               ]
             },
@@ -104,7 +106,8 @@
               "AskUserQuestion",
               "workflow_template_authoring",
               "submit_phase_completion",
-              "request_workflow_route"
+              "request_workflow_route",
+              "public_web_read"
             ],
             "disallowedTools": [
               "NotebookEdit",
@@ -121,7 +124,8 @@
               "product-discovery",
               "scope-lock",
               "source-material-analysis",
-              "ui-ux-direction"
+              "ui-ux-direction",
+              "public_web_read"
             ],
             "forbiddenActions": [
               "production edits",
@@ -158,7 +162,8 @@
                 "AskUserQuestion",
                 "workflow_template_authoring",
                 "submit_phase_completion",
-                "request_workflow_route"
+                "request_workflow_route",
+                "public_web_read"
               ],
               "forbidden": [
                 "NotebookEdit",
@@ -172,7 +177,6 @@
                 "migrations",
                 "seedOverwrite",
                 "delete",
-                "network",
                 "deploy"
               ]
             },
@@ -282,7 +286,8 @@
               "AskUserQuestion",
               "workflow_template_authoring",
               "submit_phase_completion",
-              "request_workflow_route"
+              "request_workflow_route",
+              "WorkflowBrowser"
             ],
             "disallowedTools": [
               "NotebookEdit"
@@ -342,7 +347,8 @@
                 "AskUserQuestion",
                 "workflow_template_authoring",
                 "submit_phase_completion",
-                "request_workflow_route"
+                "request_workflow_route",
+                "WorkflowBrowser"
               ],
               "forbidden": [
                 "NotebookEdit"
@@ -380,7 +386,8 @@
               "AskUserQuestion",
               "workflow_template_authoring",
               "submit_phase_completion",
-              "request_workflow_route"
+              "request_workflow_route",
+              "WorkflowBrowser"
             ],
             "disallowedTools": [
               "NotebookEdit"
@@ -437,7 +444,8 @@
                 "AskUserQuestion",
                 "workflow_template_authoring",
                 "submit_phase_completion",
-                "request_workflow_route"
+                "request_workflow_route",
+                "WorkflowBrowser"
               ],
               "forbidden": [
                 "NotebookEdit"
@@ -479,7 +487,8 @@
               "AskUserQuestion",
               "workflow_template_authoring",
               "submit_phase_completion",
-              "request_workflow_route"
+              "request_workflow_route",
+              "WorkflowBrowser"
             ],
             "disallowedTools": [
               "NotebookEdit"
@@ -524,7 +533,8 @@
               "debug direct code edit",
               "repair without diagnosis",
               "skipping debug diagnosis",
-              "preview direct repair"
+              "preview direct repair",
+              "leader-shell-preview"
             ],
             "completionRequires": [
               "Stage 6 can complete only when: quality-report.md exists; readyForPreview is true or risks were explicitly accepted; run-preview.md exists; the app was successfully previewed and user confirmed success, or the user explicitly chose to skip preview with a reason; Stop App is available for any workflow-owned running process; no unresolved preview blocker remains.",
@@ -547,7 +557,8 @@
                 "AskUserQuestion",
                 "workflow_template_authoring",
                 "submit_phase_completion",
-                "request_workflow_route"
+                "request_workflow_route",
+                "WorkflowBrowser"
               ],
               "forbidden": [
                 "NotebookEdit"
@@ -618,7 +629,8 @@
               "deploy",
               "auto-start follow-up workflow",
               "running tests",
-              "starting preview server"
+              "starting preview server",
+              "duplicate-finish-confirmation"
             ],
             "completionRequires": [
               "Stage 7 can complete only when: project-context.md, work-order.md, run-report.md, and handoff.md are updated under .workflow; preview result or skip/block reason is recorded; known risks and next workflow options are recorded; the user chooses finish or a next workflow option through structured question UI; no production files were edited.",

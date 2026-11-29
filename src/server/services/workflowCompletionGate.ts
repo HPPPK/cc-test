@@ -322,7 +322,7 @@ export function migrateWorkflowRuntimeContract(
   template: WorkflowTemplate | null | undefined,
   now: string,
 ): WorkflowSessionState {
-  const state = migrateWorkflowAutoRecoveryState(migrateLegacyDebugIntakeArtifactBinding(inputState, template, now))
+  const state = migrateWorkflowQuestionBindings(migrateWorkflowAutoRecoveryState(migrateLegacyDebugIntakeArtifactBinding(inputState, template, now)))
   if (state.runtimeContract?.schemaVersion === CONTRACT_SCHEMA_VERSION) {
     const resolvedTemplate = templateFromState(state, template)
     const missingPhaseStates = Object.fromEntries(
@@ -529,7 +529,7 @@ function normalizeQuestionFingerprintText(value: unknown): string | undefined {
   return normalized || undefined
 }
 
-function workflowQuestionFingerprint(question: Record<string, unknown>): string {
+export function workflowQuestionFingerprint(question: Record<string, unknown>): string {
   const options = Array.isArray(question.options)
     ? question.options
     : Array.isArray(question.choices)
@@ -550,6 +550,115 @@ function workflowQuestionFingerprint(question: Record<string, unknown>): string 
     blocksCompletion: question.blocksCompletion === true,
   }
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
+}
+
+type WorkflowQuestion = { id?: string; question?: string; prompt?: string; header?: string; blocksCompletion?: boolean; [key: string]: unknown }
+
+function questionKey(question: WorkflowQuestion): string | undefined {
+  return question.id ?? question.question ?? question.prompt ?? question.header
+}
+
+function issueQuestionFingerprint(issue: WorkflowPhaseIssue): string | undefined {
+  if (issue.questionFingerprint) return issue.questionFingerprint
+  const questions = issue.questionInput?.questions
+  if (!Array.isArray(questions)) return undefined
+  const question = questions.find(value => value && typeof value === 'object' && (
+    questionKey(value as WorkflowQuestion) === issue.questionId
+    || (value as WorkflowQuestion).prompt === issue.question
+    || (value as WorkflowQuestion).question === issue.question
+  ))
+  return question ? workflowQuestionFingerprint(question as Record<string, unknown>) : undefined
+}
+
+/** Additive, idempotent migration. Never infers an answer or changes an execution boundary. */
+export function migrateWorkflowQuestionBindings(state: WorkflowSessionState): WorkflowSessionState {
+  if (!state.runtimeContract || !MANAGED_QUESTION_WORKFLOW_IDS.has(managedQuestionWorkflowId(state))) return state
+  let changed = false
+  const phaseStates = Object.fromEntries(Object.entries(state.runtimeContract.phaseStates).map(([phaseId, phase]) => {
+    let phaseChanged = false
+    const issues = phase.issues.map(issue => {
+      if (issue.source !== 'ask-user-question') return issue
+      const fingerprint = issueQuestionFingerprint(issue)
+      // Incomplete historical cards cannot establish content identity. Read an
+      // absent round as zero, but preserve their original evidence unchanged.
+      if (!fingerprint && issue.decisionRound === undefined) return issue
+      const round = Number.isInteger(issue.decisionRound) && (issue.decisionRound ?? -1) >= 0 ? issue.decisionRound! : 0
+      if (issue.decisionRound === round && (!fingerprint || issue.questionFingerprint === fingerprint)) return issue
+      changed = phaseChanged = true
+      return { ...issue, decisionRound: round, ...(fingerprint ? { questionFingerprint: fingerprint } : {}) }
+    })
+    return [phaseId, phaseChanged ? { ...phase, issues } : phase]
+  }))
+  return changed ? { ...state, runtimeContract: { ...state.runtimeContract, phaseStates } } : state
+}
+
+function matchingQuestionIssue(state: WorkflowSessionState, question: WorkflowQuestion): WorkflowPhaseIssue | undefined {
+  if (!state.activePhaseId || !MANAGED_QUESTION_WORKFLOW_IDS.has(managedQuestionWorkflowId(state))) return undefined
+  const fingerprint = workflowQuestionFingerprint(question)
+  return [...(state.runtimeContract?.phaseStates[state.activePhaseId]?.issues ?? [])].reverse().find(issue =>
+    issue.source === 'ask-user-question' && issue.status !== 'stale' && issueQuestionFingerprint(issue) === fingerprint)
+}
+
+export function getWorkflowQuestionReaskViolation(state: WorkflowSessionState, questions: WorkflowQuestion[]): string | null {
+  for (const question of questions) {
+    if (question.reask === undefined) continue
+    const reask = question.reask as { issueId?: unknown; reason?: unknown } | null
+    const previous = matchingQuestionIssue(state, question)
+    if (!reask || typeof reask.issueId !== 'string' || typeof reask.reason !== 'string' || !reask.reason.trim()
+      || previous?.id !== reask.issueId || previous.status === 'open' || !previous.answerReceivedAt) {
+      return 'WORKFLOW_QUESTION_REASK_INVALID: reask must reference the latest answered current-phase issue and explain the user-requested new decision.'
+    }
+  }
+  return null
+}
+
+export function hasOpenWorkflowQuestionReplay(state: WorkflowSessionState, questions: WorkflowQuestion[]): boolean {
+  return questions.some(question => question.reask === undefined && matchingQuestionIssue(state, question)?.status === 'open')
+}
+
+/** Answers are remapped to this call's question IDs; content identity is not a transport request ID. */
+export function getWorkflowQuestionReplay(state: WorkflowSessionState, questions: WorkflowQuestion[]): {
+  answers: Record<string, unknown>; questions: WorkflowQuestion[]; issueIds: string[]
+} {
+  const answers: Record<string, unknown> = {}
+  const remaining: WorkflowQuestion[] = []
+  const issueIds: string[] = []
+  for (const question of questions) {
+    const issue = question.reask === undefined ? matchingQuestionIssue(state, question) : undefined
+    const key = questionKey(question)
+    const recorded = issue?.answer && typeof issue.answer === 'object' && !Array.isArray(issue.answer)
+      ? issue.answer as Record<string, unknown> : null
+    const oldKeys = [issue?.questionId, issue?.question, question.header].filter((value): value is string => Boolean(value))
+    const oldKey = recorded && oldKeys.find(value => Object.hasOwn(recorded, value))
+    if (key && issue && issue.status !== 'open' && issue.answerReceivedAt && oldKey && recorded) {
+      answers[key] = recorded[oldKey]
+      issueIds.push(issue.id)
+    } else remaining.push(question)
+  }
+  return { answers, questions: remaining, issueIds }
+}
+
+function questionWaitCanResume(state: WorkflowSessionState, issues: WorkflowPhaseIssue[]): boolean {
+  const control = state.transitionHistory.at(-1)
+  const run = state.workflowRuns?.find(run => run.id === state.activeWorkflowRunId)
+  return state.runStatus === 'waiting_for_user'
+    && !['paused', 'stopped', 'cancelled'].includes(control?.decision ?? control?.action ?? '')
+    && !['paused', 'stopped', 'cancelled'].includes(run?.status ?? '')
+    && !state.pendingConfirmation && !state.pendingRoute
+    && !['pending-confirmation', 'completed', 'cancelled', 'failed'].includes(state.workflowStatus ?? state.status)
+    && !issues.some(issue => issue.source === 'ask-user-question' && issue.status === 'open')
+}
+
+/** Recover only a proven answered replay, never an unexplained wait or explicit pause. */
+export function reconcileWorkflowQuestionReplayWait(state: WorkflowSessionState, issueIds: string[], now: string): WorkflowSessionState {
+  const phase = state.activePhaseId ? state.runtimeContract?.phaseStates[state.activePhaseId] : undefined
+  if (!phase || !issueIds.length || !questionWaitCanResume(state, phase.issues)
+    || !issueIds.every(id => phase.issues.some(issue => issue.id === id && issue.answerReceivedAt && issue.status !== 'open'))
+    || !state.runtimeContract?.audit.some(event => event.type === 'workflow-question-recorded' && (!event.phaseId || event.phaseId === state.activePhaseId))) return state
+  return { ...state, runStatus: 'active', runtimeContract: { ...state.runtimeContract, audit: [...state.runtimeContract.audit, {
+    at: now, type: 'workflow-question-replay-reconciled', phaseId: state.activePhaseId ?? undefined,
+    summary: 'Reused persisted answers for a matching question replay; no unresolved question or control wait remains.',
+  }] } }
 }
 
 export function recordAskUserQuestionIssue(
@@ -573,6 +682,8 @@ export function recordAskUserQuestionIssue(
   if (!state.activePhaseId || !state.runtimeContract || !input.questions.length) return state
   const phaseState = state.runtimeContract.phaseStates[state.activePhaseId]
   if (!phaseState) return state
+  const reaskViolation = getWorkflowQuestionReaskViolation(state, input.questions)
+  if (reaskViolation) throw new Error(reaskViolation)
   const existingIssueIds = new Set(phaseState.issues.map((issue) => issue.id))
   const issues = [...phaseState.issues]
   const useStableQuestionIdentity = MANAGED_QUESTION_WORKFLOW_IDS.has(managedQuestionWorkflowId(state))
@@ -585,12 +696,24 @@ export function recordAskUserQuestionIssue(
         && issue.status !== 'stale'
       )
       : undefined
-    if (duplicateQuestion) continue
-    const id = useStableQuestionIdentity
-      ? 'ask:' + phaseState.phaseId + ':' + questionFingerprint.slice(0, 24)
+    const reask = question.reask as { issueId: string; reason: string } | undefined
+    if (duplicateQuestion && !reask) continue
+    const previous = reask ? issues.find(issue => issue.id === reask.issueId) : undefined
+    const latestRound = [...issues].reverse().find(issue => issue.source === 'ask-user-question' && issueQuestionFingerprint(issue) === questionFingerprint)?.decisionRound ?? 0
+    const round = previous ? (previous.decisionRound ?? 0) + 1 : latestRound
+    let id = useStableQuestionIdentity
+      ? 'ask:' + phaseState.phaseId + ':' + questionFingerprint.slice(0, 24) + (round ? ':round-' + round : '')
       : 'ask:' + input.requestId + ':' + index
+    if (useStableQuestionIdentity && existingIssueIds.has(id) && !duplicateQuestion && !previous) {
+      id += ':retry-' + createHash('sha256').update(input.requestId).digest('hex').slice(0, 16)
+    }
     const questionId = question.id ?? question.question ?? question.prompt ?? question.header ?? 'question-' + index
     if (existingIssueIds.has(id)) continue
+    if (previous) {
+      const index = issues.indexOf(previous)
+      issues[index] = { ...previous, status: 'stale', blocksCompletion: false, updatedAt: input.now,
+        processing: { status: 'stale', rationale: reask!.reason, processedAt: input.now, processedBy: 'runtime' } }
+    }
     issues.push({
       id,
       phaseId: phaseState.phaseId,
@@ -609,13 +732,16 @@ export function recordAskUserQuestionIssue(
       questionRequestId: input.requestId,
       questionId,
       ...(useStableQuestionIdentity ? { questionFingerprint } : {}),
+      decisionRound: round,
+      ...(previous ? { supersedesIssueId: previous.id, reaskReason: reask!.reason } : {}),
       toolUseId: input.toolUseId,
       createdStateVersion: state.stateVersion,
     })
   }
+  if (issues.length === phaseState.issues.length) return state
   return recalculateWorkflowCompletionEligibility({
     ...state,
-    runStatus: 'waiting_for_user',
+    runStatus: !state.runStatus || state.runStatus === 'active' ? 'waiting_for_user' : state.runStatus,
     runtimeContract: {
       ...state.runtimeContract,
       phaseStates: {
@@ -718,7 +844,7 @@ export function recordAskUserQuestionAnswer(
   if (!changed) return state
   return recalculateWorkflowCompletionEligibility({
     ...state,
-    runStatus: 'active',
+    runStatus: questionWaitCanResume(state, phaseStates[state.activePhaseId]?.issues ?? []) ? 'active' : state.runStatus,
     runtimeContract: {
       ...state.runtimeContract,
       phaseStates,

@@ -17,6 +17,18 @@ export type WorkflowBrainstormingContract = {
 
 const zipAdapter = new ZipPackAdapter()
 
+/** A packaged workflow method is data, not necessarily a CLI Skill command. */
+export async function loadWorkflowBindingContracts(catalog: WorkflowPhaseSkillCatalogEntry[], ids: string[], selectedPackId?: string, storedWorkflowId?: string): Promise<Array<{ id: string; content: string }>> {
+  const contracts: Array<{ id: string; content: string }> = []
+  if (!selectedPackId) return contracts
+  for (const id of [...new Set(ids)].filter(id => id.startsWith('workflow:'))) {
+    const entry = catalog.find(candidate => candidate.source === 'managed' && candidate.packId === selectedPackId && skillMatchesReference(candidate, id))
+    const content = entry ? await readCatalogSkillContent(entry, storedWorkflowId) : null
+    if (content) contracts.push({ id, content })
+  }
+  return contracts
+}
+
 export async function loadWorkflowBrainstormingContract(
   catalog: WorkflowPhaseSkillCatalogEntry[],
   selectedPackId: string | undefined,

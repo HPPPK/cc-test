@@ -19,6 +19,8 @@ export type ChangePolicyResult = {
   blocked: boolean
   blockingReason: string | null
   blockingReasons: string[]
+  validationFailures: string[]
+  approvalRequirements: string[]
   cliCoreFiles: string[]
   coveragePolicyFiles: string[]
   missingTestSignals: string[]
@@ -427,15 +429,19 @@ export function evaluateChangePolicy(
   const missingTests = missingTestSignals(files)
   const hasMissingTestsOverride = labels.includes(ALLOW_MISSING_TESTS_LABEL)
   const blockingReasons: string[] = []
+  const validationFailures = missingTests.length ? ['Production code changes require matching tests.'] : []
+  const approvalRequirements: string[] = []
 
   if (hasCliCoreChange && !hasCliCoreOverride) {
     blockingReasons.push(`CLI core changes require the ${ALLOW_CLI_CORE_LABEL} label and maintainer approval.`)
+    approvalRequirements.push(blockingReasons[blockingReasons.length - 1]!)
   }
   if (missingTests.length > 0 && !hasMissingTestsOverride) {
     blockingReasons.push(`Production code changes require matching tests or the ${ALLOW_MISSING_TESTS_LABEL} maintainer override.`)
   }
   if (coveragePolicyFiles.length > 0 && !hasCoveragePolicyOverride) {
     blockingReasons.push(`Coverage baseline or threshold changes require the ${ALLOW_COVERAGE_BASELINE_LABEL} label and maintainer approval.`)
+    approvalRequirements.push(blockingReasons[blockingReasons.length - 1]!)
   }
   const blocked = blockingReasons.length > 0
 
@@ -476,6 +482,8 @@ export function evaluateChangePolicy(
     blocked,
     blockingReason: blockingReasons[0] ?? null,
     blockingReasons,
+    validationFailures,
+    approvalRequirements,
     cliCoreFiles,
     coveragePolicyFiles,
     missingTestSignals: missingTests,

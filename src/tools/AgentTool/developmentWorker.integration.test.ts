@@ -123,6 +123,10 @@ test('actual Agent dispatch rejects a wrong phase role and gives QA a non-editin
     await expect(AgentTool.call({ ...input, workflow_role: 'coder' }, parent, allow, createAssistantMessage({ content: 'dispatch' }))).rejects.toThrow('WORKFLOW_AGENT_ROLE')
     await AgentTool.call({ ...input, workflow_role: 'qa' }, parent, allow, createAssistantMessage({ content: 'dispatch QA' }))
     expect(reached).toBe(true)
+    reached = false
+    app.workflow!.activePhaseId = 'delegate-implement'
+    await AgentTool.call({ ...input, workflow_role: 'qa' }, parent, allow, createAssistantMessage({ content: 'dispatch Stage 4 read-only QA' }))
+    expect(reached).toBe(true)
   } finally {
     query.mockRestore()
     keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index] })

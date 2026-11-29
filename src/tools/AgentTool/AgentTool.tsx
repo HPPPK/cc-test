@@ -705,14 +705,14 @@ export const AgentTool = buildTool({
       && (workflow_role === 'coder' || workflow_role === 'reviewer')
       ? workflow_role
       : undefined;
-    const developmentDebugRole = developmentBatchGuardActive && workflow_role === 'debug';
+    const developmentReadOnlyRole = developmentBatchGuardActive && (workflow_role === 'debug' || workflow_role === 'qa');
     const managedWorkflowTaskGuardActive = isManagedWorkflowAgentImplementationPhase(activeWorkflow);
     const managedWorkflowTaskRole: DevelopmentBatchAgentRole | undefined = managedWorkflowTaskGuardActive
       && (workflow_role === 'coder' || workflow_role === 'reviewer')
       ? workflow_role
       : undefined;
-    if (developmentBatchGuardActive && !developmentBatchRole && !developmentDebugRole) {
-      throw new Error('WORKFLOW_DEVELOPMENT_BATCH_ROLE_REQUIRED: Default development workflow Stage 4 Agent calls must use workflow_role=coder, workflow_role=reviewer, or the optional read-only workflow_role=debug. Debug cannot replace a Batch Coder or Reviewer.');
+    if (developmentBatchGuardActive && !developmentBatchRole && !developmentReadOnlyRole) {
+      throw new Error('WORKFLOW_DEVELOPMENT_BATCH_ROLE_REQUIRED: Default development workflow Stage 4 Agent calls must use workflow_role=coder, workflow_role=reviewer, or optional read-only workflow_role=qa/debug. QA/Debug cannot replace a Batch Coder or Reviewer.');
     }
     if (developmentBatchRole && !workflowTaskPlan) {
       throw new Error('WORKFLOW_DEVELOPMENT_BATCH_PLAN_REQUIRED: Default development workflow Stage 4 Coder/Reviewer calls must include workflow_parallel_plan with the current Batch task_id and the complete Stage 3 Batch list.');
@@ -720,8 +720,8 @@ export const AgentTool = buildTool({
     if (managedWorkflowTaskGuardActive && workflowTaskPlan && !managedWorkflowTaskRole) {
       throw new Error('WORKFLOW_AGENT_TASK_ROLE_REQUIRED: Managed workflow implementation tasks must use workflow_role=coder or workflow_role=reviewer.');
     }
-    if (developmentDebugRole && workflowTaskPlan) {
-      throw new Error('WORKFLOW_DEVELOPMENT_DEBUG_PLAN_FORBIDDEN: Optional read-only Debug investigation does not participate in the Coder/Reviewer Batch scheduler and must omit workflow_parallel_plan.');
+    if (developmentReadOnlyRole && workflowTaskPlan) {
+      throw new Error('WORKFLOW_DEVELOPMENT_DEBUG_PLAN_FORBIDDEN: Optional read-only QA/Debug investigation does not participate in the Coder/Reviewer Batch scheduler and must omit workflow_parallel_plan.');
     }
     if (workflowTaskPlan) {
       if (!shouldRunAsync) {
@@ -731,7 +731,7 @@ export const AgentTool = buildTool({
         validateDevelopmentBatchPlanForState(activeWorkflow, workflowTaskPlan.tasks);
       }
       await validateWorkflowTaskSchedule(activeWorkflow, workflowTaskPlan, managedWorkflowTaskRole);
-    } else if (!developmentDebugRole && shouldRunAsync && await hasActiveWorkflowTaskSchedule(activeWorkflow)) {
+    } else if (!developmentReadOnlyRole && shouldRunAsync && await hasActiveWorkflowTaskSchedule(activeWorkflow)) {
       throw new Error('The active workflow phase is using a structured task plan. Every background Agent must provide that same workflow_parallel_plan.');
     }
     // Assemble the worker's tool pool independently of the parent's.

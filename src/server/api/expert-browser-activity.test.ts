@@ -1,10 +1,21 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, test, spyOn } from 'bun:test'
+import { WorkflowSessionStateService } from '../services/workflowSessionStateService.js'
 import { handleExpertBrowserActivityApi } from './expert-browser-activity.js'
 import { expertRuntimeSessionStore } from '../services/expertRuntimeSessionStore.js'
 import { expertBrowserActivityService } from '../services/expertBrowserActivityService.js'
 import { expertHumanVerificationService } from '../services/expertHumanVerificationService.js'
 
 describe('Expert browser show API', () => {
+  test('admits workflow browser activity only with its pinned public capability', async () => {
+    const expert = spyOn(expertRuntimeSessionStore, 'get').mockResolvedValue(undefined)
+    const read = spyOn(WorkflowSessionStateService.prototype, 'readState').mockResolvedValue({ exists: true, state: { mode: 'workflow', activePhaseId: 'route-context', templateSnapshot: { phases: [{ id: 'route-context', toolPolicy: { allowedTools: ['public_web_read'] } }] } } } as never)
+    const url = new URL('http://localhost/api/expert-browser-activity?sessionId=workflow-public')
+    try {
+      expect((await handleExpertBrowserActivityApi(new Request(url), url, ['api', 'expert-browser-activity'])).status).toBe(200)
+      read.mockResolvedValue({ exists: true, state: { mode: 'workflow', activePhaseId: 'route-context', templateSnapshot: { phases: [{ id: 'route-context', toolPolicy: { allowedTools: ['Read'] } }] } } } as never)
+      await expect(handleExpertBrowserActivityApi(new Request(url), url, ['api', 'expert-browser-activity'])).rejects.toThrow('not authorized')
+    } finally { expert.mockRestore(); read.mockRestore() }
+  })
   test('targets the verification owner and waits beyond the bounded Windows native restore', async () => {
     const originalGet = expertRuntimeSessionStore.get
     const originalOwner = expertHumanVerificationService.getActiveBrowserSessionKey

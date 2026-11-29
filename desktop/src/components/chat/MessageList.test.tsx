@@ -515,8 +515,8 @@ describe('MessageList nested tool calls', () => {
                   toolUses: 4,
                   durationMs: 45000,
                 },
-                startedAt: 2,
-                updatedAt: 2,
+                startedAt: Date.now() - 45000,
+                updatedAt: Date.now(),
               },
             },
             {

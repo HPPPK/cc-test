@@ -4,7 +4,12 @@ import {
   capabilityFromProviderMetadata,
   evaluateModelCapabilityRequirements,
   getModelCapability,
+  listRegisteredModelCapabilities,
+  resolveModelCapability,
 } from './modelCapabilityRegistryService.js'
+import { spyOn } from 'bun:test'
+import { ProviderService } from './providerService.js'
+import { withFetchPreconnect } from '../__tests__/fixtureAssertions.js'
 
 describe('modelCapabilityRegistryService', () => {
   test('returns registered capabilities for a known vision-capable model', () => {
@@ -12,6 +17,7 @@ describe('modelCapabilityRegistryService', () => {
 
     expect(capability.source).toBe('registry')
     expect(capability.capabilities.imageInput).toBe(true)
+    expect(capability.imageInputKnown).toBe(true)
     expect(capability.capabilities.textInput).toBe(true)
   })
 
@@ -21,6 +27,7 @@ describe('modelCapabilityRegistryService', () => {
     expect(capability.source).toBe('unknown')
     expect(capability.capabilities).toEqual(DEFAULT_MODEL_CAPABILITIES)
     expect(capability.capabilities.imageInput).toBe(false)
+    expect(capability.imageInputKnown).toBe(false)
   })
 
 
@@ -38,6 +45,7 @@ describe('modelCapabilityRegistryService', () => {
 
     expect(capability?.displayName).toBe('Vendor Vision Model')
     expect(capability?.capabilities.imageInput).toBe(true)
+    expect(capability?.imageInputKnown).toBe(true)
     expect(capability?.capabilities.pdfInput).toBe(true)
     expect(capability?.capabilities.structuredOutput).toBe(true)
     expect(capability?.limits?.maxContextTokens).toBe(128000)
@@ -51,6 +59,41 @@ describe('modelCapabilityRegistryService', () => {
     })
 
     expect(capability).toBeNull()
+  })
+
+  test('distinguishes known text models and explicit metadata denial from missing image evidence', () => {
+    expect(getModelCapability({ provider: 'deepseek', modelId: 'deepseek-chat' })).toMatchObject({ imageInputKnown: true, capabilities: { imageInput: false } })
+    expect(capabilityFromProviderMetadata({ capabilities: { tools: true, json: true } })).toMatchObject({ imageInputKnown: false, capabilities: { imageInput: false } })
+    expect(capabilityFromProviderMetadata({ capabilities: { imageInput: false, tools: true } })).toMatchObject({ imageInputKnown: true, capabilities: { imageInput: false } })
+    expect(capabilityFromProviderMetadata({ input_modalities: ['text'], capabilities: { tools: true } })).toMatchObject({ imageInputKnown: true, capabilities: { imageInput: false } })
+    expect(capabilityFromProviderMetadata({ input_modalities: ['text'] })).toMatchObject({ imageInputKnown: true, capabilities: { imageInput: false } })
+    expect(listRegisteredModelCapabilities().every(capability => capability.imageInputKnown === true)).toBe(true)
+  })
+
+  test('runtime provider lookup and its cache preserve image evidence without converting missing signals to denial', async () => {
+    const providerId = 'image-evidence-runtime-fixture'
+    const providers = spyOn(ProviderService.prototype, 'listProviders').mockResolvedValue({
+      activeId: providerId,
+      providers: [{ id: providerId, baseUrl: 'https://provider.example', apiFormat: 'openai_chat', apiKey: 'fixture' }],
+    } as never)
+    const previous = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = withFetchPreconnect(async input => {
+      calls++
+      const id = new URL(String(input)).pathname.split('/').at(-1)!
+      return Response.json({ id, capabilities: id === 'explicit-text-model' ? { imageInput: false, tools: true } : { tools: true, json: true } })
+    })
+    try {
+      const explicit = await resolveModelCapability({ modelId: 'explicit-text-model' })
+      expect(explicit).toMatchObject({ source: 'provider-metadata', imageInputKnown: true, capabilities: { imageInput: false } })
+      const unknown = await resolveModelCapability({ modelId: 'tools-only-model' })
+      expect(unknown).toMatchObject({ source: 'provider-metadata', imageInputKnown: false, capabilities: { imageInput: false } })
+      expect(await resolveModelCapability({ modelId: 'explicit-text-model' })).toEqual(explicit)
+      expect(calls).toBe(2)
+    } finally {
+      providers.mockRestore()
+      globalThis.fetch = previous
+    }
   })
 
   test('blocks unmet required capabilities before workflow start', () => {

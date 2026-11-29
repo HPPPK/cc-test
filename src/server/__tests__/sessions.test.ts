@@ -23,6 +23,7 @@ import { __resetWebSocketHandlerStateForTests, handleWebSocket, updateSessionSla
 import { WorkflowSessionCreateService } from '../services/workflowSessionCreateService.js'
 import { WorkflowSessionLinkService } from '../services/workflowSessionLinkService.js'
 import { WorkflowSessionStateService } from '../services/workflowSessionStateService.js'
+import { WorkflowPreviewService } from '../services/workflowPreviewService.js'
 import { setWorkflowRuntimeTemplateLoaderForTests } from '../services/workflowRuntimeTemplateService.js'
 import { recalculateWorkflowCompletionEligibility } from '../services/workflowCompletionGate.js'
 import { getSessionChatState, setSessionChatState } from '../api/conversations.js'
@@ -4089,6 +4090,31 @@ describe('Sessions API', () => {
       )
     })
 
+    it('releases an owned preview if its state cannot be persisted', async () => {
+      const workDir = await fs.mkdtemp(path.join(tmpDir, 'api-preview-save-failure-'))
+      await fs.writeFile(path.join(workDir, 'index.html'), '<h1>fixture</h1>')
+      const createdRes = await fetch(`${baseUrl}/api/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workDir, workflow: { templateId: 'agent-development', templateSource: 'user', initialPhaseId: 'discussion', request: 'Preview fixture' } }) })
+      const created = await createdRes.json() as { sessionId: string }
+      const original = WorkflowPreviewService.prototype.startPreview
+      let captured: Awaited<ReturnType<typeof original>> | undefined
+      const start = spyOn(WorkflowPreviewService.prototype, 'startPreview').mockImplementation(async function(state, input) {
+        const result = await original.call(this, state, input)
+        captured = result
+        return result
+      })
+      const save = spyOn(WorkflowSessionStateService.prototype, 'writeState').mockRejectedValueOnce(new Error('fixture disk full'))
+      try {
+        const response = await fetch(`${baseUrl}/api/sessions/${created.sessionId}/workflow/preview/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        expect(response.status).toBe(500)
+        expect(captured?.preview.detectedUrl).toBeDefined()
+        await expect(fetch(captured!.preview.detectedUrl!)).rejects.toThrow()
+      } finally {
+        save.mockRestore(); start.mockRestore()
+        if (captured) await new WorkflowPreviewService().stopPreview(captured.state)
+      }
+    })
+
     it('POST /api/sessions/:id/workflow/preview/start and stop should manage a workflow-owned preview process', async () => {
       const workDir = await fs.mkdtemp(path.join(tmpDir, 'api-workflow-preview-'))
 
@@ -4107,15 +4133,13 @@ describe('Sessions API', () => {
       })
       expect(createRes.status).toBe(201)
       const created = await createRes.json() as { sessionId: string }
-      const command = `${process.execPath} -e "console.log('preview-ready'); setInterval(() => {}, 1000)"`
+      const command = `${process.execPath} -e "require('http').createServer((q,r)=>r.end('preview-ready')).listen(0,'127.0.0.1',function(){console.log('http://127.0.0.1:'+this.address().port+'/')})"`
 
       const startRes = await fetch(`${baseUrl}/api/sessions/${created.sessionId}/workflow/preview/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           command,
-          detectedUrl: 'http://127.0.0.1:5173',
-          detectedPort: 5173,
         }),
       })
       expect(startRes.status).toBe(200)
@@ -4124,10 +4148,13 @@ describe('Sessions API', () => {
         state: { preview?: { status: string; pid?: number }; workflowRuns?: Array<{ artifacts: Array<{ id: string; filename?: string }> }> }
       }
 
+      const previewUrl = requireFixtureValue(started.workflow.preview?.detectedUrl)
+      expect(typeof started.workflow.preview?.detectedUrl).toBe('string')
       expect(started.workflow.preview).toMatchObject({
         status: 'running',
-        detectedUrl: 'http://127.0.0.1:5173',
+        detectedUrl: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/$/),
       })
+      expect(await (await fetch(previewUrl)).text()).toBe('preview-ready')
       expect(started.state.preview?.pid).toBeGreaterThan(0)
       expect(started.state.workflowRuns?.[0]?.artifacts).toContainEqual(
         expect.objectContaining({

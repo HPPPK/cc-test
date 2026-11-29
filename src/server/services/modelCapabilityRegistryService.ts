@@ -21,6 +21,8 @@ export type ModelCapabilityDefinition = {
   modelId: string
   displayName?: string
   capabilities: ModelCapabilities
+  /** Whether imageInput has positive or explicit negative evidence, rather than a conservative default. */
+  imageInputKnown?: boolean
   limits?: {
     maxContextTokens?: number | null
     maxImageSizeBytes?: number | null
@@ -162,6 +164,7 @@ export function getModelCapability(lookup: ModelCapabilityLookup): ModelCapabili
   if (providerAgnostic) {
     return {
       ...providerAgnostic,
+      imageInputKnown: true,
       capabilities: cloneCapabilities(providerAgnostic.capabilities),
     }
   }
@@ -171,6 +174,7 @@ export function getModelCapability(lookup: ModelCapabilityLookup): ModelCapabili
     modelId: lookup.modelId ?? '',
     capabilities: cloneCapabilities(DEFAULT_MODEL_CAPABILITIES),
     source: 'unknown',
+    imageInputKnown: false,
     lastVerifiedAt: null,
   }
 }
@@ -197,6 +201,7 @@ export async function resolveModelCapability(lookup: ModelCapabilityLookup): Pro
     modelId,
     displayName: metadataCapability.displayName ?? registered.displayName,
     capabilities: metadataCapability.capabilities,
+    imageInputKnown: metadataCapability.imageInputKnown,
     limits: metadataCapability.limits ?? registered.limits,
     source: 'provider-metadata',
     lastVerifiedAt: new Date().toISOString(),
@@ -211,6 +216,7 @@ export async function resolveModelCapability(lookup: ModelCapabilityLookup): Pro
 export type ProviderMetadataCapability = {
   displayName?: string
   capabilities: ModelCapabilities
+  imageInputKnown?: boolean
   limits?: ModelCapabilityDefinition['limits']
 }
 
@@ -319,8 +325,9 @@ export function capabilityFromProviderMetadata(metadata: Record<string, unknown>
   const hasToolToken = /\b(tool|tools|function|function_calling|tool_calling)\b/.test(text)
   const hasJsonToken = /\b(json|structured|structured_output)\b/.test(text)
   const hasLongContextToken = /\b(long_context|long-context|large_context|1m|200k|128k)\b/.test(text)
+  const declaredInputModalities = hasDeclaredInputModalities(metadata)
 
-  if (explicitImage === null && !hasImageToken && !hasPdfToken && !hasToolToken && !hasJsonToken && !hasLongContextToken) {
+  if (explicitImage === null && !declaredInputModalities && !hasImageToken && !hasPdfToken && !hasToolToken && !hasJsonToken && !hasLongContextToken) {
     return null
   }
 
@@ -339,8 +346,17 @@ export function capabilityFromProviderMetadata(metadata: Record<string, unknown>
   return {
     ...(displayName && { displayName }),
     capabilities,
+    imageInputKnown: explicitImage !== null || hasImageToken || declaredInputModalities,
     limits: extractCapabilityLimits(metadata),
   }
+}
+
+function hasDeclaredInputModalities(value: unknown, depth = 0): boolean {
+  if (depth > 4 || !value || typeof value !== 'object') return false
+  return Object.entries(value).some(([key, entry]) =>
+    normalizeCapabilityKey(key) === 'inputmodalities' && Array.isArray(entry)
+      && entry.length > 0 && entry.every(modality => typeof modality === 'string')
+    || hasDeclaredInputModalities(entry, depth + 1))
 }
 
 function collectCapabilityTokens(value: unknown, depth = 0): string[] {
@@ -460,6 +476,7 @@ export function evaluateModelCapabilityRequirements(
 export function listRegisteredModelCapabilities(): ModelCapabilityDefinition[] {
   return REGISTERED_MODEL_CAPABILITIES.map((entry) => ({
     ...entry,
+    imageInputKnown: true,
     capabilities: cloneCapabilities(entry.capabilities),
     limits: entry.limits ? { ...entry.limits } : undefined,
   }))

@@ -27,10 +27,39 @@ const WORKER_AUTHORITY_TOOLS = new Set(['Agent', 'Task', 'AskUserQuestion', 'req
 const FILE_MUTATIONS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const REVIEW_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'TodoWrite', 'Skill'])
 const PHASE_ROLES: Record<string, string[]> = {
-  'delegate-implement': ['coder', 'reviewer', 'debug'],
+  'delegate-implement': ['coder', 'reviewer', 'qa', 'debug'],
   'stradn-delivery': ['coder', 'reviewer', 'qa', 'debug'],
   'scenario-review': ['qa'],
   'local-preview': ['debug'],
+}
+
+function phaseForbids(state: WorkflowSessionState, action: string): boolean {
+  return state.templateSnapshot?.phases?.find(phase => phase.id === state.activePhaseId)?.runtimeContract?.forbiddenActions?.includes(action) ?? false
+}
+
+export function developmentHostManagedPreviewRequired(state: WorkflowSessionState | undefined): boolean {
+  return Boolean(state && isDevelopmentManagedWorkflowId(templateId(state)) && state.activePhaseId === 'local-preview' && phaseForbids(state, 'leader-shell-preview'))
+}
+
+/** Instructions and dispatch validation share this role/tool policy. */
+export function developmentExecutionCapabilityPrompt(state: WorkflowSessionState): string {
+  if (!isDevelopmentManagedWorkflowId(templateId(state))) return ''
+  if (state.activePhaseId === 'finish-memory' && phaseForbids(state, 'duplicate-finish-confirmation')) {
+    return 'Final phase: ask at most one next-action question when that decision is still missing. Reuse an accepted finish choice. Do not ask a second conversational close confirmation; submit completion and leave the final user confirmation to the workflow Finish control.'
+  }
+  const phaseId = state.activePhaseId === 'delivery-plan' ? 'delegate-implement' : state.activePhaseId ?? ''
+  const roles = PHASE_ROLES[phaseId]
+  if (!roles) return ''
+  return [
+    `Runtime role policy for ${phaseId}: ${roles.join(', ')}.`,
+    'Each Agent call in this phase must set workflow_role to one of these declared roles.',
+    `Reviewer tools: ${[...REVIEW_TOOLS].filter(tool => developmentWorkerToolAllowed(tool, 'reviewer', state)).join(', ')}. Reviewer cannot run Bash, PowerShell or browser actions; assign executable validation to Coder or QA and have Reviewer inspect its evidence.`,
+    'Every delivery-plan DAG Batch, including execution_mode=read-only, has a Coder attempt followed by Reviewer. Read-only means evidence/check work without product edits; it does not create a Reviewer-only Batch.',
+    'QA/Debug are supporting validation/investigation tasks; omit workflow_parallel_plan. Coder/Reviewer follow the full recorded plan and the runtime background-dispatch contract below. Never dispatch a dependent Batch before its prerequisites pass.',
+    ...(developmentHostManagedPreviewRequired(state) ? ['Host-managed preview: use the desktop Start App / Stop App controls as the only preview process owner. The Leader has no Bash/PowerShell in this phase. Ask the user to start the host preview, observe its real URL and report feedback once. Plain index.html needs no dependencies or Python. If the host control is unavailable, record that concrete blocker rather than launching another server. Debug may use bounded diagnostic commands for a reported issue, and returns findings without repairs.'] : []),
+    'When declared, use WorkflowBrowser for workspace HTML interaction checks; it uses isolated managed Chromium and returns screenshots, action observations and errors. Public-web Playwright cannot access localhost or file URLs. Do not recreate CDP/Edge scripts or request external computer-use access for a local HTML scenario supported by WorkflowBrowser.',
+    'On WORKFLOW_TASK_WAIT_STALLED, preserve the batch and logs. Do not repeat unchanged waits, poll the same file indefinitely or launch a duplicate worker; report the concrete blocker and offer explicit retry or pause.',
+  ].join('\n')
 }
 
 export function isDevelopmentManagedWorkflowId(value: string | undefined): boolean {
@@ -172,6 +201,9 @@ export function developmentToolCallViolation(
   if ((state?.pendingConfirmation || ['paused', 'waiting_for_user', 'blocked', 'stopped', 'cancelled'].includes(state?.runStatus ?? '')
     || ['pending-confirmation', 'completed', 'cancelled', 'failed'].includes(state?.workflowStatus ?? '')) && !CONTROL_TOOLS.has(toolName)) {
     return 'WORKFLOW_EXECUTION_SUSPENDED: No business tool was executed. Wait for the Leader/user to resume or resolve the current workflow state.'
+  }
+  if (!worker && (toolName === 'Bash' || toolName === 'PowerShell') && developmentHostManagedPreviewRequired(state)) {
+    return 'WORKFLOW_PREVIEW_HOST_CONTROL_REQUIRED: Use Start App / Stop App and the host-owned preview URL. The Leader must not start or manage another shell preview. For an actual failure, assign bounded read-only Debug diagnosis and return its findings; do not bypass the managed process owner.'
   }
   if (parsedInput) {
     const discarded = discardedFields(input, parsedInput)

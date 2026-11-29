@@ -50,6 +50,15 @@ async function fixture() {
 }
 
 describe('workflow pack deterministic builder', () => {
+  it('rejects a public web declaration that contradicts its stage execution rules', async () => {
+    const fx = await fixture()
+    const workflowPath = path.join(fx.packRoot, 'workflows', 'sample-workflow.workflow.json')
+    const workflow = JSON.parse(await readFile(workflowPath, 'utf8'))
+    workflow.phases[0].toolPolicy = { allowedTools: ['public_web_read'] }
+    workflow.phases[0].executionRules = ['Do not run network actions.']
+    await writeFile(workflowPath, JSON.stringify(workflow))
+    await expect(buildWorkflowPacks(fx)).rejects.toThrow('contradicts network rules')
+  })
   it('includes the independent skills-development pack in the default distribution', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'workflow-default-packs-'))
     roots.push(root)

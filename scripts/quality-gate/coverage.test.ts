@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   collectServerTestFiles,
+  collectChangedLines,
   evaluateChangedLineCoverage,
   evaluateThresholds,
   runRootCoverage,
@@ -14,6 +15,50 @@ import {
   parseLcov,
   prefixRelativeLcovSourcePaths,
 } from './coverage'
+
+test('changed-line coverage uses current worktree lines, includes new files and respects an explicit range', async () => {
+  const originalBaseRef = process.env.PR_BASE_REF
+  delete process.env.PR_BASE_REF
+  const root = mkdtempSync(join(tmpdir(), 'coverage-change-scope-'))
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(['git', ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString())
+  }
+  try {
+    git('init', '-b', 'main')
+    git('config', 'user.email', 'test@example.com')
+    git('config', 'user.name', 'Test User')
+    writeFileSync(join(root, 'committed.ts'), 'export const value = 1\n')
+    git('add', '.')
+    git('commit', '-m', 'base')
+    git('checkout', '-b', 'release/test')
+    writeFileSync(join(root, 'committed.ts'), 'export const value = 2\n')
+    git('add', '.')
+    git('commit', '-m', 'historical change')
+    writeFileSync(join(root, '新 文件.ts'), 'export const fresh = true\n')
+    const local = await collectChangedLines(root, undefined, 'local')
+    expect(local.has('committed.ts')).toBe(false)
+    expect(local.get('新 文件.ts')?.has(1)).toBe(true)
+    writeFileSync(join(root, 'committed.ts'), '// inserted locally\nexport const value = 2\n')
+    const ranged = await collectChangedLines(root, 'main', 'local')
+    expect([...ranged.get('committed.ts')!]).toContain(2)
+    await expect(collectChangedLines(root, 'missing-base', 'local')).rejects.toThrow('missing-base')
+  } finally {
+    if (originalBaseRef === undefined) delete process.env.PR_BASE_REF
+    else process.env.PR_BASE_REF = originalBaseRef
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test('static fixtures are not executable changed lines, but malformed TypeScript still counts', () => {
+  const result = evaluateChangedLineCoverage(new Map([
+    ['src/server/fixture.json', new Set([1])], ['src/server/broken.ts', new Set([1])],
+  ]), new Map(), [{ id: 'server', title: 'server', includePrefixes: ['src/server/'] }], 90,
+  { readSource: file => file.endsWith('.json') ? '{"schemaVersion": 1}' : 'export function broken( {' })
+  expect(result.files.map(file => file.file)).toEqual(['src/server/broken.ts'])
+  expect(result.total).toBe(1)
+  expect(result.failures).toHaveLength(1)
+})
 
 // Bun --isolate resets JS module scopes, but process.umask changes native
 // process state. Exercise that boundary along with env and singleton mutation.

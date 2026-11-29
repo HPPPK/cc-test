@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import {
   validateAndNormalizeWorkflowTemplate,
+  normalizeToolPolicy,
 } from './workflowTemplateValidation.js'
+
+test('public web declaration is a known capability without accepting arbitrary tool names', () => {
+  expect(normalizeToolPolicy({ allowedTools: ['Read', 'public_web_read'] }).unknownTools).toEqual([])
+  expect(normalizeToolPolicy({ allowedTools: ['arbitrary_browser_access'] }).unknownTools).toEqual(['arbitrary_browser_access'])
+})
 
 function validPhase(overrides: Record<string, unknown> = {}) {
   return {
@@ -41,6 +47,12 @@ function validTemplate(overrides: Record<string, unknown> = {}) {
     ...overrides,
   }
 }
+
+test('package validation refuses runtime-only public declarations that contradict network rules', () => {
+  const result = validateAndNormalizeWorkflowTemplate(validTemplate({ phases: [validPhase({ runtimeContract: { allowedTools: ['public_web_read', 'WebSearch'] } })] }))
+  expect(result.template).toBeNull()
+  expect(result.issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'WORKFLOW_PUBLIC_WEB_CAPABILITY_CONFLICT' })]))
+})
 
 function v7LeaderSubagentTemplate() {
   return {

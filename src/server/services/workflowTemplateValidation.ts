@@ -1,3 +1,4 @@
+import { PUBLIC_WEB_READ_CAPABILITY, assertPublicWebCapabilityConsistency } from './publicWebCapability.js'
 import type {
   EffortMode,
   WorkflowLabel,
@@ -524,6 +525,7 @@ export function normalizeActionPolicy(value: unknown): WorkflowPhaseActionPolicy
 }
 
 const CONFIGURABLE_WORKFLOW_TOOL_NAME_SET = new Set<string>([
+  PUBLIC_WEB_READ_CAPABILITY,
   ...WORKFLOW_PHASE_CONFIGURABLE_TOOL_NAMES,
   WORKFLOW_ARTIFACT_WRITE_CAPABILITY,
 ])
@@ -674,6 +676,11 @@ export function validateAndNormalizeWorkflowTemplate(
   const templateId = isNonEmptyString(value.id) ? value.id : undefined
   const issues: WorkflowTemplateValidationIssue[] = []
   const templateSchemaVersion = value.schemaVersion === 2 ? 2 : 1
+  if (Array.isArray(value.phases) && JSON.stringify(value.phases).includes(PUBLIC_WEB_READ_CAPABILITY)) {
+    try { assertPublicWebCapabilityConsistency({ phases: value.phases }) } catch (error) {
+      issues.push(workflowTemplateValidationIssue(source, `${templatePath}.phases`, 'WORKFLOW_PUBLIC_WEB_CAPABILITY_CONFLICT', error instanceof Error ? error.message : 'Conflicting public web capability.', templateId))
+    }
+  }
 
   if (
     value.schemaVersion !== undefined &&

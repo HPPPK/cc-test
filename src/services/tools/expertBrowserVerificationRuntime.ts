@@ -73,10 +73,12 @@ function parseFallbackSearchEngines(env: NodeJS.ProcessEnv): ExpertSearchEngine[
 function resolveRuntimeConfig(env: NodeJS.ProcessEnv): ExpertVerificationRuntimeConfig | null {
   const handoffEnabled = env.CC_JIANGXIA_EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF === '1'
     || env.CC_HAHA_EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF === '1'
+    || env.CC_JIANGXIA_PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF === '1'
+    || env.CC_HAHA_PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF === '1'
   if (!handoffEnabled) return null
 
   const serverUrl = (env.CC_JIANGXIA_DESKTOP_SERVER_URL ?? env.CC_HAHA_DESKTOP_SERVER_URL)?.trim()
-  const sessionId = (env.CC_JIANGXIA_EXPERT_SESSION_ID ?? env.CC_HAHA_EXPERT_SESSION_ID)?.trim()
+  const sessionId = (env.CC_JIANGXIA_EXPERT_SESSION_ID ?? env.CC_HAHA_EXPERT_SESSION_ID ?? env.CC_JIANGXIA_PUBLIC_WEB_SESSION_ID ?? env.CC_HAHA_PUBLIC_WEB_SESSION_ID)?.trim()
   return serverUrl && sessionId
     ? { serverUrl, sessionId, fallbackSearchEngines: parseFallbackSearchEngines(env) }
     : null
@@ -296,7 +298,10 @@ export function buildExpertVerifiedPlaywrightContinuation(input: unknown, data: 
   const start = completedActionCount(data)
   const continuation: unknown[] = []
   for (const action of actions.slice(start)) {
-    if (continuation.length > 0 && actionIsNavigation(action)) break
+    if (actionIsNavigation(action)) {
+      if (continuation.length > 0) break
+      continue
+    }
     continuation.push(action)
   }
   if (continuation.length === 0) {

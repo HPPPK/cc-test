@@ -43,6 +43,7 @@ ${lineFormat}
       : ''
   }
 - This tool can read Jupyter notebooks (.ipynb files) and returns all cells with their outputs, combining code, text, and visualizations.
+- This tool reads Word .docx directly: paragraphs, headings, table rows and image anchors in source order. For Word, offset and limit count document blocks (not pages or lines); use nextOffset until remainingBlocks is zero. Embedded supported images use the existing Read image transport when the budget allows; known nonvisual models receive a NOT READ limitation. When image capability is unknown, image content blocks are submitted with an uncertainty warning; submission does not prove the model understood them. NOT READ markers and unreadImages describe content not delivered; image paths alone are not visual evidence. Headers, footnotes, unsupported objects and external linked images may remain unread, as reported. Old .doc and other Office formats are unsupported.
 - This tool can only read files, not directories. To read a directory, use an ls command via the ${BASH_TOOL_NAME} tool.
 - You will regularly be asked to read screenshots. If the user provides a path to a screenshot, ALWAYS use this tool to view the file at the path. This tool will work with all temporary file paths.
 - If you read a file that exists but has empty contents you will receive a system reminder warning in place of file contents.`

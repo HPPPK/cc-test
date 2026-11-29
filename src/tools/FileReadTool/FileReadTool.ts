@@ -1,4 +1,6 @@
 import { isAgentBrowserResultReadable } from "../AgentTool/expertWorkerRecovery.js";
+import { readWordDocument, documentResultContent } from "./documentRead.js";
+import { resolveModelCapability } from "../../server/services/modelCapabilityRegistryService.js";
 import type { Base64ImageSource } from "@anthropic-ai/sdk/resources/index.mjs";
 import { readdir, readFile as readFileAsync } from "fs/promises";
 import * as path from "path";
@@ -468,6 +470,20 @@ const outputSchema = lazySchema(() => {
 
   return z.discriminatedUnion("type", [
     z.object({
+      type: z.literal("document"),
+      file: z.object({
+        filePath: z.string(), contentHash: z.string(), totalBlocks: z.number(), startBlock: z.number(),
+        nextOffset: z.number().nullable(), remainingBlocks: z.number(), unreadImages: z.number(), warnings: z.array(z.string()),
+        blocks: z.array(z.object({
+          position: z.number(), kind: z.enum(["paragraph", "heading", "table", "image"]), text: z.string(),
+          imagePath: z.string().optional(), unreadReason: z.string().optional(),
+          image: z.object({ base64: z.string(), type: imageMediaTypes, originalSize: z.number(),
+            dimensions: z.object({ originalWidth: z.number().optional(), originalHeight: z.number().optional(), displayWidth: z.number().optional(), displayHeight: z.number().optional() }).optional(),
+          }).optional(),
+        })),
+      }),
+    }),
+    z.object({
       type: z.literal("text"),
       file: z.object({
         filePath: z.string().describe("The path to the file that was read"),
@@ -700,6 +716,7 @@ export const FileReadTool = buildTool({
     const ext = path.extname(fullFilePath).toLowerCase();
     if (
       hasBinaryExtension(fullFilePath) &&
+      ext !== ".docx" &&
       !isPDFExtension(ext) &&
       !IMAGE_EXTENSIONS.has(ext.slice(1))
     ) {
@@ -880,6 +897,8 @@ export const FileReadTool = buildTool({
   },
   mapToolResultToToolResultBlockParam(data, toolUseID) {
     switch (data.type) {
+      case "document":
+        return { tool_use_id: toolUseID, type: "tool_result", content: documentResultContent(data) };
       case "image": {
         return {
           tool_use_id: toolUseID,
@@ -1138,6 +1157,17 @@ async function callInner(
   data: Output;
   newMessages?: ReturnType<typeof createRuntimeUserMessage>[];
 }> {
+  if (ext === "docx") {
+    if (pages !== undefined) throw new Error("Word documents use block offset and limit; pages is only supported for PDF");
+    const capability = await resolveModelCapability({ modelId: context.options.mainLoopModel || getMainLoopModel() });
+    const data = await readWordDocument(resolvedFilePath, {
+      offset, limit: limit ?? 2000, maxTokens, maxSizeBytes,
+      imageInput: capability.capabilities.imageInput, capabilityKnown: capability.imageInputKnown === true,
+      readImage: readImageWithTokenBudget,
+    });
+    logFileOperation({ operation: "read", tool: "FileReadTool", filePath: fullFilePath });
+    return { data };
+  }
   // --- Notebook ---
   if (ext === "ipynb") {
     const cells = await readNotebook(resolvedFilePath);

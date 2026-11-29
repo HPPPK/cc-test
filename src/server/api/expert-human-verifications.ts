@@ -1,6 +1,5 @@
 import { ApiError } from '../middleware/errorHandler.js'
-import { hasActiveExpertRuntime } from '../services/expertRuntimeBindingService.js'
-import { expertRuntimeSessionStore } from '../services/expertRuntimeSessionStore.js'
+import { isPublicBrowserSessionAuthorized } from '../services/publicBrowserAuthorization.js'
 import { expertHumanVerificationService } from '../services/expertHumanVerificationService.js'
 import { isExpertBrowserVerificationContext } from '../../utils/expertHumanVerification.js'
 
@@ -39,13 +38,7 @@ export async function handleExpertHumanVerificationsApi(
     throw ApiError.badRequest('Invalid Expert browser verification request.')
   }
 
-  const expert = await expertRuntimeSessionStore.get(sessionId)
-  const browserPolicy = expert?.runtimeBinding?.researchBrowserPolicy
-  if (
-    !hasActiveExpertRuntime(expert) ||
-    browserPolicy?.desktopHumanVerificationHandoff !== true ||
-    (browserPolicy.forceVisiblePlaywright !== true && browserPolicy.managedPresentationDefault === undefined)
-  ) {
+  if (!await isPublicBrowserSessionAuthorized(sessionId)) {
     throw new ApiError(403, 'The current session is not an active Expert session authorized to request visible browser verification.', 'FORBIDDEN')
   }
 

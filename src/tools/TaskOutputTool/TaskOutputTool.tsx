@@ -23,6 +23,10 @@ import { countCharInString } from '../../utils/stringUtils.js';
 import { getTaskOutput } from '../../utils/task/diskOutput.js';
 import { updateTaskState } from '../../utils/task/framework.js';
 import { terminalAgentReceipts } from '../../utils/task/terminalAgentReceipts.js';
+import { WorkflowWaitBudget } from '../../utils/task/workflowWaitBudget.js'
+import { getSessionId } from '../../bootstrap/state.js'
+import { getDesktopWorkflowContext } from '../../services/tools/workflowRuntimeStateBridge.js'
+import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import { acknowledgeTaskNotification } from '../../utils/messageQueueManager.js';
 import { formatTaskOutput } from '../../utils/task/outputFormatting.js';
 import type { ThemeName } from '../../utils/theme.js';
@@ -34,6 +38,10 @@ const inputSchema = lazySchema(() => z.strictObject({
   block: semanticBoolean(z.boolean().default(true)).describe('Whether to wait for completion'),
   timeout: z.number().min(0).max(600000).default(30000).describe('Max wait time in ms')
 }));
+const workflowWaitBudget = new WorkflowWaitBudget(getSessionId, () => Date.now())
+function stalledWait(taskId: string): never {
+  throw new Error(`WORKFLOW_TASK_WAIT_STALLED: Task ${taskId} repeatedly timed out without new progress. No task was marked failed or killed. Do not repeat the same blocking wait or launch duplicate workers. Preserve its logs and current batch; report the blocker to the Leader and offer an explicit retry or pause. New observed progress or a new task attempt permits waiting again.`)
+}
 type InputSchema = ReturnType<typeof inputSchema>;
 type TaskOutputToolInput = z.infer<InputSchema>;
 
@@ -67,6 +75,28 @@ type TaskOutputToolOutput = {
   retrieval_status: 'success' | 'timeout' | 'not_ready';
   task: TaskOutput | null;
 };
+
+function acknowledgeRetrievedTask(output: TaskOutput, source?: TaskState): void {
+  const status = output.status === 'completed' ? 'completed' : output.status === 'failed' ? 'failed'
+    : output.status === 'killed' || output.status === 'stopped' ? 'stopped' : undefined
+  // TaskOutput suppresses the queued XML notification to the model. Deliver its
+  // actual terminal state separately so SDK/UI consumers still close the task.
+  if (output.task_type === 'local_agent' && status) {
+    const agent = source?.type === 'local_agent' ? source : undefined
+    const duration = agent?.result?.totalDurationMs ?? (typeof agent?.endTime === 'number' ? Math.max(0, agent.endTime - agent.startTime) : undefined)
+    emitTaskTerminatedSdk(output.task_id, status, {
+      toolUseId: source?.toolUseId,
+      summary: output.error || output.description,
+      result: output.result || output.output,
+      ...(duration === undefined ? {} : { usage: {
+        duration_ms: duration,
+        total_tokens: agent?.result?.totalTokens ?? agent?.progress?.tokenCount ?? 0,
+        tool_uses: agent?.result?.totalToolUseCount ?? agent?.progress?.toolUseCount ?? 0,
+      } }),
+    })
+  }
+  acknowledgeTaskNotification(output.task_id, source?.startTime)
+}
 
 // Re-export Progress from centralized types to break import cycles
 export type { TaskOutputProgress as Progress } from '../../types/tools.js';
@@ -237,10 +267,15 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     } = input;
     const appState = toolUseContext.getAppState();
     const task = appState.tasks?.[task_id] as TaskState | undefined;
+    const workflow = (appState as typeof appState & { workflow?: { mode?: string } }).workflow
+    const boundedWait = (workflow?.mode === 'workflow' || Boolean(getDesktopWorkflowContext())) && task?.type === 'local_agent' && block
+    const progress = task?.type === 'local_agent' ? JSON.stringify(task.progress ?? {}) : ''
+    if (task && task.status !== 'running' && task.status !== 'pending') workflowWaitBudget.forget(task_id)
+    else if (boundedWait && workflowWaitBudget.observe(task_id, task!.startTime, progress)) stalledWait(task_id)
     if (!task) {
       const receipt = terminalAgentReceipts.get(task_id)
       if (receipt) {
-        acknowledgeTaskNotification(task_id)
+        acknowledgeRetrievedTask(receipt)
         return { data: { retrieval_status: 'success' as const, task: receipt } }
       }
       throw new Error(`No task found with ID: ${task_id}`);
@@ -254,7 +289,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
           ...t,
           notified: true
         }));
-        acknowledgeTaskNotification(task_id, task.startTime);
+        acknowledgeRetrievedTask(output, task);
         return {
           data: {
             retrieval_status: 'success' as const,
@@ -281,11 +316,11 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
         }
       });
     }
-    const completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, timeout, toolUseContext.abortController);
+    const completedTask = await waitForTaskCompletion(task_id, toolUseContext.getAppState, boundedWait ? Math.min(timeout, 60_000) : timeout, toolUseContext.abortController);
     if (!completedTask) {
       const receipt = terminalAgentReceipts.get(task_id)
       if (receipt) {
-        acknowledgeTaskNotification(task_id)
+        acknowledgeRetrievedTask(receipt)
         return { data: { retrieval_status: 'success' as const, task: receipt } }
       }
       return {
@@ -296,6 +331,8 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
       };
     }
     if (completedTask.status === 'running' || completedTask.status === 'pending') {
+      if (boundedWait && timeout > 0 && workflowWaitBudget.observe(task_id, completedTask.startTime,
+        completedTask.type === 'local_agent' ? JSON.stringify(completedTask.progress ?? {}) : '', true)) stalledWait(task_id)
       return {
         data: {
           retrieval_status: 'timeout' as const,
@@ -305,12 +342,13 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     }
 
     const output = await getTaskOutputData(completedTask);
+    workflowWaitBudget.forget(task_id)
     // Mark as notified
     updateTaskState(task_id, toolUseContext.setAppState, t => ({
       ...t,
       notified: true
     }));
-    acknowledgeTaskNotification(task_id, completedTask.startTime);
+    acknowledgeRetrievedTask(output, completedTask);
     return {
       data: {
         retrieval_status: 'success' as const,

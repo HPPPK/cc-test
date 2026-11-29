@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
+import { strToU8, zipSync } from 'fflate'
 
 type ImageProcessorMockState = {
   processorError?: string;
@@ -87,6 +88,47 @@ function makePngLikeBuffer(size: number): Buffer {
   buffer[3] = 0x47;
   return buffer;
 }
+
+describe('Word Read public tool boundary', () => {
+  let dir: string
+  let originalFetch: typeof fetch
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'word-read-tool-'))
+    originalFetch = globalThis.fetch
+    globalThis.fetch = withFetchPreconnect(async () => new Response('{}', { status: 404 }))
+    setMockState({ metadata: { width: 1, height: 1, format: 'png' }, resizeCalls: [], outputBuffer: makePngLikeBuffer(68) })
+  })
+  afterEach(async () => {
+    globalThis.fetch = originalFetch
+    await rm(dir, { recursive: true, force: true })
+  })
+  test('validates docx, keeps old binary rejection and passes embedded image bytes to model transport', async () => {
+    const file = join(dir, 'report.docx')
+    await writeFile(file, zipSync({
+      'word/document.xml': strToU8('<w:document xmlns:w="w" xmlns:a="a" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Test material</w:t><a:blip r:embed="r1"/></w:r></w:p></w:body></w:document>'),
+      'word/_rels/document.xml.rels': strToU8('<Relationships><Relationship Id="r1" Target="media/1.png"/></Relationships>'),
+      'word/media/1.png': makePngLikeBuffer(68),
+    }))
+    const context = createFileReadContext(25000)
+    context.options.mainLoopModel = 'claude-sonnet-4-6'
+    expect(await FileReadTool.validateInput!({ file_path: file }, context)).toMatchObject({ result: true })
+    expect(await FileReadTool.validateInput!({ file_path: join(dir, 'old.doc') }, context)).toMatchObject({ result: false, errorCode: 4 })
+    const result = await FileReadTool.call({ file_path: file }, context)
+    expect(result.data.type).toBe('document')
+    expect(FileReadTool.outputSchema.parse(result.data)).toEqual(result.data)
+    const mapped = FileReadTool.mapToolResultToToolResultBlockParam(result.data, 'word-use')
+    expect(Array.isArray(mapped.content)).toBe(true)
+    expect((mapped.content as { type: string }[]).filter(block => block.type === 'image')).toHaveLength(1)
+    context.options.mainLoopModel = 'unknown-vision-model'
+    const unknown = await FileReadTool.call({ file_path: file }, context)
+    if (unknown.data.type !== 'document') throw new Error('Expected document output')
+    expect(unknown.data.file.warnings.join(' ')).toContain('Image input capability is unconfirmed')
+    const unknownMapped = FileReadTool.mapToolResultToToolResultBlockParam(unknown.data, 'unknown-vision-use')
+    expect((unknownMapped.content as { type: string }[]).filter(block => block.type === 'image')).toHaveLength(1)
+    await expect(FileReadTool.call({ file_path: file, pages: '1' }, context)).rejects.toThrow('pages is only supported for PDF')
+    expect((await FileReadTool.call({ file_path: file, offset: 2, limit: 1 }, context)).data.type).toBe('document')
+  })
+})
 
 describe("readImageWithTokenBudget", () => {
   let tempDir: string;

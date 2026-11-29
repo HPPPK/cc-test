@@ -1,3 +1,4 @@
+import { visiblePageLinks } from './visibleLinks.js'
 import { attachBrowserDiagnostics, readBrowserDiagnostics, type BrowserDiagnostics } from './browserDiagnostics.js'
 import { searchFormRecoveryUrl } from './searchFormRecovery.js'
 import { randomUUID } from 'node:crypto'
@@ -667,10 +668,7 @@ async function extractFinalPage(session: BrowserSession, request: PlaywrightRunn
   if (unsafeReason && !isBrowserOwnedDocumentUrl(state.url)) throw new Error('The page redirected to a blocked address: ' + unsafeReason)
   const text = await page.locator('body').innerText({ timeout: request.pageTimeoutMs }).catch(() => '')
   const assessment = assessRenderedPageAccess(state.url, state.title, text)
-  const rawLinks = await page.locator('a[href]').evaluateAll((anchors, maxLinks) => anchors.slice(0, maxLinks).map((anchor) => ({
-    text: (anchor.textContent ?? '').replace(/\s+/g, ' ').trim(),
-    url: (anchor as HTMLAnchorElement).href,
-  })), request.maxLinks)
+  const rawLinks = await page.locator('a[href]').evaluateAll(visiblePageLinks, request.maxLinks)
   const links = rawLinks
     .map((link) => ({ ...link, url: normalizePublicBrowserLink(link.url) }))
     .filter((link): link is { text: string; url: string } => Boolean(link.text && link.url))

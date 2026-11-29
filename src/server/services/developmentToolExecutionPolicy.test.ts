@@ -2,10 +2,30 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { createDevelopmentWorkerContract, developmentArtifactWriteAllowed, developmentToolCallViolation, developmentWorkerContractPrompt, developmentWorkerToolAllowed, type DevelopmentWorkerContract } from './developmentToolExecutionPolicy.js'
+import { createDevelopmentWorkerContract, developmentExecutionCapabilityPrompt, developmentArtifactWriteAllowed, developmentToolCallViolation, developmentWorkerContractPrompt, developmentWorkerToolAllowed, type DevelopmentWorkerContract } from './developmentToolExecutionPolicy.js'
 import type { WorkflowSessionState } from './workflowTypes.js'
 
 const roots: string[] = []
+test('planning and execution explain the actual roles, read-only batches and Reviewer tools', () => {
+  for (const activePhaseId of ['delivery-plan', 'delegate-implement']) {
+    const prompt = developmentExecutionCapabilityPrompt(state({ activePhaseId }))
+    expect(prompt).toContain('coder, reviewer, qa, debug')
+    expect(prompt).toContain('Reviewer cannot run Bash')
+    expect(prompt).toContain('including execution_mode=read-only')
+    expect(prompt).toContain('WORKFLOW_TASK_WAIT_STALLED')
+  }
+  expect(developmentExecutionCapabilityPrompt(state({ templateIdentity: { id: 'custom' } }))).toBe('')
+})
+
+test('declared managed preview keeps shell ownership with the host while allowing Debug diagnostics', () => {
+  const preview = state({ activePhaseId: 'local-preview', templateSnapshot: { phases: [{ id: 'local-preview', runtimeContract: { forbiddenActions: ['leader-shell-preview'] } }] } })
+  expect(developmentToolCallViolation('Bash', { command: 'python -m http.server' }, preview)).toContain('WORKFLOW_PREVIEW_HOST_CONTROL_REQUIRED')
+  expect(developmentToolCallViolation('PowerShell', { command: 'anything' }, preview)).toContain('WORKFLOW_PREVIEW_HOST_CONTROL_REQUIRED')
+  expect(developmentToolCallViolation('Bash', { command: 'node --check index.html' }, preview, worker({ phaseId: 'local-preview', role: 'debug' }))).toBeNull()
+  expect(developmentToolCallViolation('Bash', { command: 'legacy preview' }, state({ activePhaseId: 'local-preview' }))).toBeNull()
+  expect(developmentExecutionCapabilityPrompt(preview)).toContain('Start App / Stop App')
+  expect(developmentExecutionCapabilityPrompt(state({ activePhaseId: 'finish-memory', templateSnapshot: { phases: [{ id: 'finish-memory', runtimeContract: { forbiddenActions: ['duplicate-finish-confirmation'] } }] } }))).toContain('one next-action question')
+})
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))
 
 function state(overrides: Record<string, unknown> = {}): WorkflowSessionState {
@@ -104,7 +124,7 @@ describe('default development execution contract', () => {
 
   test('requires role, matching phase, nonempty instructions and explicit background scheduling', () => {
     expect(developmentToolCallViolation('Agent', { description: 'Task', prompt: 'Implement' }, state())).toContain('workflow_role')
-    expect(developmentToolCallViolation('Agent', { description: 'Task', prompt: 'Implement', workflow_role: 'qa' }, state())).toContain('WORKFLOW_AGENT_ROLE')
+    expect(developmentToolCallViolation('Agent', { description: 'QA', prompt: 'Validate', workflow_role: 'qa' }, state())).toBeNull()
     expect(developmentToolCallViolation('Agent', { description: ' ', prompt: 'Implement', workflow_role: 'coder' }, state())).toContain('description')
     expect(developmentToolCallViolation('Agent', { description: 'Task', prompt: ' ', workflow_role: 'coder' }, state())).toContain('prompt')
     expect(developmentToolCallViolation('Agent', { description: 'Task', prompt: 'Implement', workflow_role: 'coder' }, state())).toContain('run_in_background')

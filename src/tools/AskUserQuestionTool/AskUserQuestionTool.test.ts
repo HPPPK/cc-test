@@ -11,6 +11,15 @@ async function loadTool(): Promise<typeof import('./AskUserQuestionTool.js')['As
 }
 
 describe('AskUserQuestionTool workflow contract', () => {
+  test('accepts an explicit workflow reask without requiring it for ordinary cards', async () => {
+    const tool = await loadTool()
+    const question = { prompt: 'Confirm framing?', choices: [{ label: 'Yes' }, { label: 'No' }] }
+    expect(tool.inputSchema.safeParse({ questions: [question] }).success).toBe(true)
+    const parsed = tool.inputSchema.safeParse({ questions: [{ ...question, reask: { issueId: 'ask:previous', reason: 'User requested another choice.' } }] })
+    expect(parsed.success).toBe(true)
+    if (parsed.success) expect(parsed.data.questions[0]?.reask).toEqual({ issueId: 'ask:previous', reason: 'User requested another choice.' })
+    expect(tool.inputSchema.safeParse({ questions: [{ ...question, reask: { issueId: 'ask:previous', reason: '' } }] }).success).toBe(false)
+  })
   test('requires the top-level questions array so malformed calls remain retryable tool errors', async () => {
     const tool = await loadTool()
     expect(tool.inputSchema.safeParse({}).success).toBe(false)

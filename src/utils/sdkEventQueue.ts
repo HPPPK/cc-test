@@ -137,6 +137,7 @@ export function emitTaskTerminatedSdk(
     usage?: { total_tokens: number; tool_uses: number; duration_ms: number }
     worktreePath?: string
     worktreeBranch?: string
+    result?: string
   },
 ): void {
   enqueueSdkEvent({
@@ -150,5 +151,6 @@ export function emitTaskTerminatedSdk(
     usage: opts?.usage,
     worktree_path: opts?.worktreePath,
     worktree_branch: opts?.worktreeBranch,
+    ...(opts?.result === undefined ? {} : { result: opts.result }),
   })
 }
