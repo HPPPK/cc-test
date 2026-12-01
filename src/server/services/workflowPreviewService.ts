@@ -32,6 +32,7 @@ type PreviewProcessRecord = {
   close?: () => Promise<void>
   logPath: string
   logs: string[]
+  outputLogs: string[]
   ended?: boolean
   error?: string
 }
@@ -143,10 +144,14 @@ function renderPreviewArtifact(preview: WorkflowPreviewState): string {
   ].filter((line): line is string => line !== null).join('\n')
 }
 
-function appendLogLine(record: PreviewProcessRecord, line: string): void {
+function appendLogLine(record: PreviewProcessRecord, line: string, fromProcess = false): void {
   const trimmed = line.trimEnd()
   if (!trimmed) return
   record.logs.push(trimmed)
+  if (fromProcess) {
+    record.outputLogs.push(trimmed)
+    record.outputLogs.splice(0, Math.max(0, record.outputLogs.length - MAX_LOG_LINES))
+  }
   if (record.logs.length > MAX_LOG_LINES) {
     record.logs.splice(0, record.logs.length - MAX_LOG_LINES)
   }
@@ -360,7 +365,7 @@ async function observePreviewReadiness(record: PreviewProcessRecord, initialUrl:
     if (record.ended || record.error || record.child?.exitCode != null || record.child?.signalCode != null) {
       return { status: 'failed' as const, error: record.error || 'Preview command exited before a reachable page was ready. See preview logs.' }
     }
-    const loggedUrl = record.logs.join('\n').match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s\x1b]*)?/g)?.at(-1)
+    const loggedUrl = record.outputLogs.join('\n').match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s\x1b]*)?/g)?.at(-1)
     const url = loggedUrl ? loopbackPreviewUrl(loggedUrl) : initialUrl
     if (url) {
       try {
@@ -399,7 +404,7 @@ export class WorkflowPreviewService {
       const logs = [`Managed static preview listening at ${local.url}; loopback only; no database or dependency installation.`]
       try { await fs.writeFile(logPath, logs.join('\n') + '\n', 'utf8') }
       catch (error) { await local.close(); throw error }
-      previewProcesses.set(state.sessionId, { close: local.close, logPath, logs })
+      previewProcesses.set(state.sessionId, { close: local.close, logPath, logs, outputLogs: [] })
       const preview: WorkflowPreviewState = { status: 'running', cwd, command: 'managed-static-preview', processOwner: 'workflow',
         detectedUrl: local.url, detectedPort: local.port, logPath, logs, dbStatus: 'not-required', startedAt: now, updatedAt: now }
       return { state: applyPreviewState(state, preview, now), preview }
@@ -423,13 +428,14 @@ export class WorkflowPreviewService {
       child,
       logPath,
       logs: [`$ ${command}`],
+      outputLogs: [],
     }
     previewProcesses.set(state.sessionId, record)
     child.stdout.on('data', (chunk) => {
-      appendLogLine(record, String(chunk))
+      appendLogLine(record, String(chunk), true)
     })
     child.stderr.on('data', (chunk) => {
-      appendLogLine(record, String(chunk))
+      appendLogLine(record, String(chunk), true)
     })
     child.once('exit', (code, signal) => {
       record.ended = true
