@@ -1,3 +1,4 @@
+import { assertPublicWebCapabilityConsistency } from '../src/server/services/publicWebCapability.js'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -212,6 +213,7 @@ async function preparePack(sourceRoot: string, forcedSourceRevision?: string): P
   if (!workflowBytes) throw new Error('Workflow entrypoint does not exist: ' + entrypoint)
   const workflow = JSON.parse(Buffer.from(workflowBytes).toString('utf8')) as Record<string, unknown>
   const workflowId = stringField(workflow, 'id', 'workflow')
+  assertPublicWebCapabilityConsistency(workflow)
   const workflowVersion = stringField(workflow, 'version', 'workflow')
   if (workflowId !== packId) throw new Error('Workflow id must match packId for ' + packId)
   if (workflowVersion !== packVersion) {

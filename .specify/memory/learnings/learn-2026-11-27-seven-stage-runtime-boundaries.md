@@ -1,0 +1,28 @@
+# Seven-stage execution and local validation boundaries
+
+Applies to: shell quoting, workflow Agent waits/review receipts, workflow pack methods, local HTML validation, managed previews, task status UI.
+
+## Verified causes and recovery
+
+- Bash receives an eval program as one literal argument. Re-quoting that whole program with shell-quote introduced literal backslashes before `!`/`!=` in the recorded Windows failures. Preserve the program with single-quote escaping; test actual Git Bash, apostrophes, pipes, stdin and heredocs rather than checking only generated strings.
+- A Reviewer can write evidence followed by standalone terminal JSON. Receipt parsing must accept that terminal object while retaining conflict, required-fix, evidence and dependency-risk checks. Examples and inline quotations do not establish approval.
+- A task timeout is an observation, not proof the worker failed. Bound unchanged workflow waits by session, attempt and progress; preserve the task and logs, return an explicit recovery condition, and do not relaunch duplicate workers automatically.
+- `workflow:*` method identities in the selected pack are not necessarily registered CLI Skill commands. Inject only the active selected-pack method content, within current phase/role permissions. Keep native registered skills on their existing path.
+- Public-web Playwright's private-network boundary must not be loosened to validate workspace pages. v37 explicitly declares WorkflowBrowser in the implementation/review/preview phases; old snapshots need explicit upgrade. It runs isolated local HTML actions and returns observations/screenshots, not automatic acceptance or proof of real-device background behavior. Bound workers use their current worktree; Reviewer remains evidence-only.
+- Windows Bun `spawn` with `shell:true` and `detached:true` left a shell alive without running the command in the four-combination diagnostic. Use detached process groups on POSIX only, retain windowsHide and exact owned PID-tree termination on Windows. A living PID or a printed URL is not preview readiness: require a successful loopback HTTP response. If preview state persistence fails, close the resource just created.
+- Desktop task cards must use authoritative current task state over embedded historical event snapshots. Terminal attempts ignore late progress; an explicit new attempt with a different owner tool call can restart. Running duration uses a clock; finished duration freezes.
+- A workflow tool must survive both phase/role filtering and the async Agent allowlist. Test the composed resolver; testing only the initial pool missed the stripped browser tool. Reviewer remains read-only.
+- Role permissions must also reach Agent dispatch admission and the active DAG exemption. The second Stage 4 admission guard still rejected read-only QA after the common role policy allowed it. Test actual Agent dispatch in both implementation and scenario-review phases; QA/Debug remain outside the Coder/Reviewer Batch scheduler.
+- TaskOutput may consume the XML notification before print.ts can emit its SDK event. Successful terminal retrieval must emit the actual terminal SDK receipt independently of model delivery, including its owner, result and known usage; timeout must not invent completion.
+- Automatic workflow continuations do not pass through the local-send clock setup. Start an idempotent runtime clock on active runtime frames and stop it on actual idle/error/stop.
+- A pending route confirmation is not always phase completion. Render pause intent explicitly in the confirmation title, summary and buttons while retaining the server-issued confirmation credential and normal confirm/reject commands. Live QA follow-up confirmed paused state with the original phase retained and HTML unchanged.
+- Shipped phase.contract is authoritative during normalization, and runtime prompt construction prefers intent/objective over raw instructions. v38 synchronizes the mirrored contracts and tests the assembled prompt. Its explicit forbiddenActions markers enforce host-owned preview and one finish decision; v35-v37 snapshots retain their original rules until the paused, quiescent, hash-checked upgrade is confirmed.
+- Boundary tests need a specified timezone and exact initial clock. Local browser validation exposes bounded clock actions and fixed layout observations, without arbitrary scripts or network access. File-page proof and an independently checked host HTTP preview are separate evidence.
+
+## Evidence limits
+
+The original v36 live cases and their frozen report remain under `artifacts/seven-stage-20261127`. Current repair evidence is separate under `artifacts/seven-stage-repairs-20261127`; check its final report before claiming a live run passed. Newly reproduced faults do not establish the mentor's historical root cause.
+
+The installed Spec Kit CLI did not expose project-cognition during this repair. Navigation used the learning index and bounded source reads; no graph refresh is claimed.
+
+Final evidence from this repair: local verify2026-11-27T11-05-37-739Z passed11/failed0/impact-skip1; coverage2026-11-27T12-11-41-663Z changed-lines96.35%, five suitespassed, no failure entries. Final desktop135files/1267tests and server362files/3864tests passed. Frozen v38 Word flow completed all7 stages(state343), independent HTTP14/14 passed and preview stopped. Final rebuilt QA live check retained v37 snapshot and HTML hash, then paused atStage4/state133. The report under artifacts/seven-stage-repairs-20261127/修整与验证报告.md includes failed attempts, scoped reruns and unverified limits. Legacy whole-area targetGaps remain debt; no baseline or threshold was lowered.

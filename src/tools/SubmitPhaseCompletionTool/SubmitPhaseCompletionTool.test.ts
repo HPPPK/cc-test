@@ -105,6 +105,20 @@ function validInput(overrides: Record<string, unknown> = {}) {
 }
 
 describe('SubmitPhaseCompletionTool', () => {
+  test('managed preview hides Leader shell tools while retaining Debug diagnostics and old snapshots', () => {
+    const state = {
+      mode: 'workflow', activePhaseId: 'local-preview', workflowStatus: 'running', status: 'running',
+      templateIdentity: { id: 'efficient-constrained-dev-debug-workflow-v5' },
+      templateSnapshot: { phases: [{ id: 'local-preview', runtimeContract: { forbiddenActions: ['leader-shell-preview'] } }] },
+    } as any
+    const pool = (role?: 'debug') => assembleWorkflowToolPool(getEmptyToolPermissionContext(), [], state, role)
+    expect(findToolByName(pool(), 'Bash')).toBeUndefined()
+    expect(findToolByName(pool(), 'PowerShell')).toBeUndefined()
+    expect(findToolByName(pool('debug'), 'Bash')).toBeDefined()
+    state.templateSnapshot.phases[0].runtimeContract.forbiddenActions = []
+    expect(findToolByName(pool(), 'Bash')).toBeDefined()
+  })
+
   test('uses the exact workflow completion tool name and is absent from the base dialogue registry', async () => {
     const SubmitPhaseCompletionTool = await loadTool()
 

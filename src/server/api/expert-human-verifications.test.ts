@@ -1,5 +1,6 @@
 import { requireFixtureValue } from '../__tests__/fixtureAssertions.js'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, test, spyOn } from 'bun:test'
+import { WorkflowSessionStateService } from '../services/workflowSessionStateService.js'
 import { handleExpertHumanVerificationsApi } from './expert-human-verifications.js'
 import { expertHumanVerificationService } from '../services/expertHumanVerificationService.js'
 import { expertRuntimeSessionStore } from '../services/expertRuntimeSessionStore.js'
@@ -17,6 +18,16 @@ const activeExpert = {
 }
 
 describe('Expert human verification API', () => {
+  test('workflow joins the existing same-page verification without an Expert binding', async () => {
+    const expert = spyOn(expertRuntimeSessionStore, 'get').mockResolvedValue(undefined)
+    const read = spyOn(WorkflowSessionStateService.prototype, 'readState').mockResolvedValue({ exists: true, state: { mode: 'workflow', activePhaseId: 'route-context', templateSnapshot: { phases: [{ id: 'route-context', toolPolicy: { allowedTools: ['public_web_read'] } }] } } } as never)
+    const wait = spyOn(expertHumanVerificationService, 'waitForActiveVerification').mockResolvedValue({ resolution: 'verification_completed', verificationGateId: 'same-page' } as never)
+    try {
+      const response = await handleExpertHumanVerificationsApi(new Request('http://localhost/api/expert-human-verifications', { method: 'POST', body: JSON.stringify({ sessionId: 'workflow-public', joinExisting: true, verificationGateId: 'same-page' }) }), new URL('http://localhost'), ['api', 'expert-human-verifications'])
+      expect(await response.json()).toMatchObject({ verificationGateId: 'same-page' })
+      expect(wait).toHaveBeenCalledWith('workflow-public', { verificationGateId: 'same-page' })
+    } finally { expert.mockRestore(); read.mockRestore(); wait.mockRestore() }
+  })
   test('passes an exact verification gate to both followers and owners', async () => {
     const originalGet = expertRuntimeSessionStore.get
     const originalWait = expertHumanVerificationService.waitForActiveVerification

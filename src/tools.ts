@@ -17,6 +17,9 @@ import { NotebookEditTool } from './tools/NotebookEditTool/NotebookEditTool.js'
 import { WebFetchTool } from './tools/WebFetchTool/WebFetchTool.js'
 import { PlaywrightTool } from './tools/PlaywrightTool/PlaywrightTool.js'
 import { PrototypePreviewTool } from './tools/PrototypePreviewTool/PrototypePreviewTool.js'
+import { WorkflowBrowserTool } from './tools/WorkflowBrowserTool/WorkflowBrowserTool.js'
+import { workflowHasLocalBrowser } from './server/services/workflowToolPolicy.js'
+import { developmentHostManagedPreviewRequired } from './server/services/developmentToolExecutionPolicy.js'
 import { ImageGenerationTool } from './tools/ImageGenerationTool/ImageGenerationTool.js'
 import { TaskStopTool } from './tools/TaskStopTool/TaskStopTool.js'
 import { BriefTool } from './tools/BriefTool/BriefTool.js'
@@ -414,15 +417,16 @@ export function assembleToolPool(
 
 function getDesktopWorkflowScopedTools(): Tools {
   const sessionId = getJiangxiaEnvValue('WORKFLOW_SESSION_ID')?.trim()
-  return sessionId ? [SubmitPhaseCompletionTool, RequestWorkflowRouteTool] : []
+  return sessionId ? [SubmitPhaseCompletionTool, RequestWorkflowRouteTool, WorkflowBrowserTool] : []
 }
 
 export function getWorkflowScopedTools(
   state: WorkflowSessionState | null | undefined,
 ): Tools {
   const toolNames = new Set(getWorkflowScopedToolNames(state))
+  if (workflowHasLocalBrowser(state)) toolNames.add('WorkflowBrowser')
   if (!toolNames.size) return []
-  return [SubmitPhaseCompletionTool, RequestWorkflowRouteTool].filter(tool => toolNames.has(tool.name))
+  return [SubmitPhaseCompletionTool, RequestWorkflowRouteTool, WorkflowBrowserTool].filter(tool => toolNames.has(tool.name))
 }
 
 export function assembleWorkflowToolPool(
@@ -437,6 +441,7 @@ export function assembleWorkflowToolPool(
   const disallowedToolNames = new Set([
     ...getWorkflowPhaseDisallowedTools(state),
     ...roleDisallowedToolNames,
+    ...(!workflowRole && developmentHostManagedPreviewRequired(state ?? undefined) ? ['Bash', 'PowerShell'] : []),
   ])
   const workflowTools = filterToolsByDenyRules(
     getWorkflowScopedTools(state),

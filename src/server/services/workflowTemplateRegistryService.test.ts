@@ -306,7 +306,7 @@ describe('workflow template registry service', () => {
       id: 'efficient-constrained-dev-debug-workflow-v5',
       source: 'user',
       schemaVersion: 2,
-      version: '35',
+      version: '38',
       name: expect.any(String),
       labels: expect.arrayContaining(['new-product', 'enhancement', 'ux-copy', 'error-handling']),
       phases: expect.arrayContaining([
@@ -372,16 +372,16 @@ describe('workflow template registry service', () => {
         expect.objectContaining({ id: 'app-framing', filename: '.workflow/runs/<runId>/app-framing.md' }),
       ]),
       runtimeContract: expect.objectContaining({
-        allowedActions: ['read', 'artifact', 'question', 'workspace-validation', 'source-material-identification', 'app-framing'],
+        allowedActions: ['read', 'artifact', 'question', 'workspace-validation', 'source-material-identification', 'app-framing', 'public_web_read'],
         forbiddenActions: ['production edits', 'source file creation', 'dependency installs', 'database init', 'migrations', 'seed overwrite', 'deletes', 'deploy', 'detailed feature design', 'ui detail design', 'implementation planning', 'subagent coding'],
         toolAccess: expect.objectContaining({
           allowed: expect.arrayContaining(['Read', 'Glob', 'Grep', 'LS', 'workflow_artifact_write', 'AskUserQuestion', 'workflow_template_authoring', 'submit_phase_completion', 'request_workflow_route']),
           forbidden: expect.arrayContaining(['NotebookEdit', 'Bash', 'PowerShell', 'Agent']),
-          requiresExplicitUserConfirmation: expect.arrayContaining(['installDependencies', 'databaseInit', 'migrations', 'seedOverwrite', 'delete', 'network', 'deploy']),
+          requiresExplicitUserConfirmation: expect.arrayContaining(['installDependencies', 'databaseInit', 'migrations', 'seedOverwrite', 'delete', 'deploy']),
         }),
       }),
     })
-    expectExactTools(developmentRouteContext?.toolPolicy?.allowedTools, stageArtifactWriteTools)
+    expectExactTools(developmentRouteContext?.toolPolicy?.allowedTools, [...stageArtifactWriteTools, 'public_web_read'])
     expectExactTools(developmentRouteContext?.toolPolicy?.disallowedTools, stageArtifactWriteDisallowedTools)
     expect(developmentRouteContext?.instructions).toContain('application framing')
     expect(developmentRouteContext?.instructions).toContain('sourceMaterialType')
@@ -416,16 +416,16 @@ describe('workflow template registry service', () => {
         expect.objectContaining({ id: 'scope-lock', filename: '.workflow/runs/<runId>/scope-lock.md' }),
       ]),
       runtimeContract: expect.objectContaining({
-        allowedActions: ['read', 'artifact', 'question', 'product-discovery', 'scope-lock', 'source-material-analysis', 'ui-ux-direction'],
+        allowedActions: ['read', 'artifact', 'question', 'product-discovery', 'scope-lock', 'source-material-analysis', 'ui-ux-direction', 'public_web_read'],
         forbiddenActions: ['production edits', 'source file creation', 'dependency installs', 'database init', 'migrations', 'seed overwrite', 'deletes', 'deploy', 'implementation planning', 'target file planning', 'database schema design', 'api route design', 'component structure design', 'css implementation planning', 'subagent coding'],
         toolAccess: expect.objectContaining({
           allowed: expect.arrayContaining(['Read', 'Glob', 'Grep', 'LS', 'workflow_artifact_write', 'AskUserQuestion', 'workflow_template_authoring', 'submit_phase_completion', 'request_workflow_route']),
           forbidden: expect.arrayContaining(['NotebookEdit', 'Bash', 'PowerShell', 'Agent']),
-          requiresExplicitUserConfirmation: expect.arrayContaining(['installDependencies', 'databaseInit', 'migrations', 'seedOverwrite', 'delete', 'network', 'deploy']),
+          requiresExplicitUserConfirmation: expect.arrayContaining(['installDependencies', 'databaseInit', 'migrations', 'seedOverwrite', 'delete', 'deploy']),
         }),
       }),
     })
-    expectExactTools(developmentScopePlan?.toolPolicy?.allowedTools, stageArtifactWriteTools)
+    expectExactTools(developmentScopePlan?.toolPolicy?.allowedTools, [...stageArtifactWriteTools, 'public_web_read'])
     expectExactTools(developmentScopePlan?.toolPolicy?.disallowedTools, stageArtifactWriteDisallowedTools)
     expect(developmentScopePlan?.requiredIntake).toEqual(expect.arrayContaining([
       '.workflow/project-context.md',

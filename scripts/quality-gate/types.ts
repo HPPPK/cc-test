@@ -1,4 +1,4 @@
-export type QualityGateMode = 'pr' | 'baseline' | 'release' | 'fast'
+export type QualityGateMode = 'local' | 'pr' | 'baseline' | 'release' | 'fast'
 
 export type LaneKind = 'command' | 'baseline-case' | 'desktop-smoke' | 'provider-smoke'
 
@@ -123,6 +123,10 @@ export type LaneResult = {
 }
 
 export type ImpactSummary = {
+  changeSource?: string
+  baseRef?: string
+  approvalRequirements?: string[]
+  validationFailures?: string[]
   changedFiles?: number
   areas: string[]
   labels: string[]
@@ -167,6 +171,7 @@ export type QualityGateOptions = {
 }
 
 export type QualityGateReport = {
+  validationStatus?: 'passed' | 'failed' | 'incomplete'
   schemaVersion: 1
   runId: string
   mode: QualityGateMode

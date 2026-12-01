@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { ApiError } from '../middleware/errorHandler.js'
 import { getAppStoragePath } from '../../utils/appIdentity.js'
+import { startWorkflowStaticPreview } from './workflowStaticPreview.js'
 import type {
   WorkflowArtifact,
   WorkflowPreviewState,
@@ -27,9 +28,12 @@ export type WorkflowPreviewResult = {
 }
 
 type PreviewProcessRecord = {
-  child: ChildProcessWithoutNullStreams
+  child?: ChildProcessWithoutNullStreams
+  close?: () => Promise<void>
   logPath: string
   logs: string[]
+  ended?: boolean
+  error?: string
 }
 
 const previewProcesses = new Map<string, PreviewProcessRecord>()
@@ -305,7 +309,10 @@ async function waitForPreviewProcessExit(child: ChildProcessWithoutNullStreams, 
 }
 
 async function terminatePreviewProcess(record: PreviewProcessRecord): Promise<void> {
-  const pid = record.child.pid
+  if (record.close) { await record.close(); return }
+  if (!record.child) return
+  const child = record.child
+  const pid = child.pid
   if (!pid) {
     record.child.kill('SIGTERM')
     await waitForPreviewProcessExit(record.child)
@@ -320,7 +327,7 @@ async function terminatePreviewProcess(record: PreviewProcessRecord): Promise<vo
       })
       killer.once('error', reject)
       killer.once('exit', (code) => {
-        if (code === 0 || record.child.exitCode !== null || record.child.signalCode !== null) {
+        if (code === 0 || child.exitCode !== null || child.signalCode !== null) {
           resolve()
         } else {
           reject(new Error(`taskkill exited with code ${code ?? 'null'}`))
@@ -338,7 +345,38 @@ async function terminatePreviewProcess(record: PreviewProcessRecord): Promise<vo
   }
   await waitForPreviewProcessExit(record.child)
 }
+function loopbackPreviewUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
+      || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('not loopback')
+    return url.href
+  } catch { throw ApiError.badRequest('Workflow preview readiness requires an HTTP loopback URL') }
+}
+
+async function observePreviewReadiness(record: PreviewProcessRecord, initialUrl: string | undefined, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs
+  do {
+    if (record.ended || record.error || record.child?.exitCode != null || record.child?.signalCode != null) {
+      return { status: 'failed' as const, error: record.error || 'Preview command exited before a reachable page was ready. See preview logs.' }
+    }
+    const loggedUrl = record.logs.join('\n').match(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s\x1b]*)?/g)?.at(-1)
+    const url = loggedUrl ? loopbackPreviewUrl(loggedUrl) : initialUrl
+    if (url) {
+      try {
+        const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(500) })
+        await response.body?.cancel()
+        if (response.ok && !record.ended && !record.error) return { status: 'running' as const, detectedUrl: url, detectedPort: Number(new URL(url).port) || (url.startsWith('https:') ? 443 : 80) }
+      } catch {}
+    }
+    if (Date.now() >= deadline) break
+    await new Promise(resolve => setTimeout(resolve, 100))
+  } while (true)
+  return { status: 'starting' as const, error: 'Preview process started, but no reachable loopback page was verified. Inspect the preview log; this is not a successful preview.' }
+}
+
 export class WorkflowPreviewService {
+  constructor(private options: { readinessTimeoutMs?: number } = {}) {}
   async startPreview(
     state: WorkflowSessionState,
     input: WorkflowPreviewStartInput = {},
@@ -352,6 +390,20 @@ export class WorkflowPreviewService {
 
     const now = new Date().toISOString()
     const cwd = resolveCwd(state, input.cwd)
+    const requestedUrl = input.detectedUrl ? loopbackPreviewUrl(input.detectedUrl)
+      : input.detectedPort ? loopbackPreviewUrl(`http://127.0.0.1:${input.detectedPort}/`) : undefined
+    if (!input.command?.trim() && await exists(path.join(cwd, 'index.html')) && !await exists(path.join(cwd, 'package.json'))) {
+      const logPath = previewLogPath(state, now)
+      await fs.mkdir(path.dirname(logPath), { recursive: true })
+      const local = await startWorkflowStaticPreview(cwd)
+      const logs = [`Managed static preview listening at ${local.url}; loopback only; no database or dependency installation.`]
+      try { await fs.writeFile(logPath, logs.join('\n') + '\n', 'utf8') }
+      catch (error) { await local.close(); throw error }
+      previewProcesses.set(state.sessionId, { close: local.close, logPath, logs })
+      const preview: WorkflowPreviewState = { status: 'running', cwd, command: 'managed-static-preview', processOwner: 'workflow',
+        detectedUrl: local.url, detectedPort: local.port, logPath, logs, dbStatus: 'not-required', startedAt: now, updatedAt: now }
+      return { state: applyPreviewState(state, preview, now), preview }
+    }
     const command = input.command?.trim() || await inferCommand(state, cwd)
     const logPath = previewLogPath(state, now)
     await fs.mkdir(path.dirname(logPath), { recursive: true })
@@ -360,7 +412,10 @@ export class WorkflowPreviewService {
     const child = spawn(command, {
       cwd,
       shell: true,
-      detached: true,
+      // Bun/Windows shell+detached can leave cmd alive without executing its
+      // program or producing output. Windows Stop already owns the exact PID
+      // tree; only POSIX needs a separate process group for negative-PID stop.
+      detached: process.platform !== 'win32',
       windowsHide: true,
       env: { ...process.env, FORCE_COLOR: '0' },
     })
@@ -377,30 +432,32 @@ export class WorkflowPreviewService {
       appendLogLine(record, String(chunk))
     })
     child.once('exit', (code, signal) => {
+      record.ended = true
       appendLogLine(record, `preview process exited code=${code ?? 'null'} signal=${signal ?? 'null'}`)
-      previewProcesses.delete(state.sessionId)
+      if (previewProcesses.get(state.sessionId) === record) previewProcesses.delete(state.sessionId)
     })
     child.once('error', (error) => {
+      record.error = error.message
       appendLogLine(record, `preview process error: ${error.message}`)
-      previewProcesses.delete(state.sessionId)
+      if (previewProcesses.get(state.sessionId) === record) previewProcesses.delete(state.sessionId)
     })
 
+    const readiness = await observePreviewReadiness(record, requestedUrl, this.options.readinessTimeoutMs ?? 10_000)
+    const observedAt = new Date().toISOString()
     const preview: WorkflowPreviewState = {
-      status: 'running',
+      ...readiness,
       command,
       cwd,
       pid: child.pid,
       processOwner: 'workflow',
       logPath,
       logs: record.logs,
-      ...(input.detectedPort ? { detectedPort: input.detectedPort } : {}),
-      ...(input.detectedUrl ? { detectedUrl: input.detectedUrl } : {}),
       dbStatus: 'unknown',
       startedAt: now,
-      updatedAt: now,
+      updatedAt: observedAt,
     }
     return {
-      state: applyPreviewState(state, preview, now),
+      state: applyPreviewState(state, preview, observedAt),
       preview,
     }
   }
@@ -424,7 +481,6 @@ export class WorkflowPreviewService {
     let error: string | undefined
 
     if (record) {
-      const pid = record.child.pid
       try {
         await terminatePreviewProcess(record)
       } catch (killError) {

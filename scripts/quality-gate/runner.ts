@@ -15,6 +15,7 @@ import type {
   LaneDefinition,
   LaneResult,
   QualityGateOptions,
+  QualityGateMode,
   QualityGateReport,
   ReportArtifact,
 } from './types'
@@ -132,7 +133,7 @@ export function determineReadyForMerge(
   impact?: ImpactSummary,
 ): boolean {
   // Fast mode is NEVER merge-ready (CA-002)
-  if (mode === 'fast') return false
+  if (mode === 'fast' || mode === 'local') return false
   // Baseline mode is for coverage tracking, not PR readiness
   if (mode === 'baseline') return false
   // A policy-blocked impact report must prevent PR/release readiness even
@@ -243,6 +244,7 @@ async function runCommandLane(lane: LaneDefinition, options: QualityGateOptions)
   const writeStderr = streamLogs ? (chunk: Buffer) => process.stderr.write(chunk) : () => {}
   const proc = Bun.spawn(command, {
     cwd: options.rootDir,
+    env: { ...process.env, QUALITY_GATE_CHANGE_SCOPE: options.mode === 'local' || options.mode === 'fast' ? 'local' : 'branch' },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -458,6 +460,10 @@ function parseImpactSummary(results: LaneResult[]): ImpactSummary | undefined {
   const changedFiles = Number(findValue('Changed files'))
 
   return {
+    changeSource: findValue('Change source'),
+    baseRef: findValue('Comparison base'),
+    approvalRequirements: readSection(lines, 'Approval requirements'),
+    validationFailures: readSection(lines, 'Validation failures'),
     ...(Number.isFinite(changedFiles) ? { changedFiles } : {}),
     areas: splitSummaryList(findValue('Areas')),
     labels: splitSummaryList(findValue('Labels')),
@@ -595,8 +601,11 @@ export async function runQualityGateLanes(
 
   const impact = parseImpactSummary(results)
   const summary = summarize(results)
+  const incomplete = options.dryRun || results.some(result => result.status === 'skipped'
+    && !result.skipReason?.endsWith('not required by impact report'))
 
   const report: QualityGateReport = {
+    validationStatus: summary.failed > 0 ? 'failed' : incomplete ? 'incomplete' : 'passed',
     schemaVersion: 1,
     runId,
     mode: options.mode,
@@ -614,7 +623,7 @@ export async function runQualityGateLanes(
     // CA-002: feedbackType distinguishes fast (development signal) from full (PR readiness)
     feedbackType: determineFeedbackType(options.mode),
     // CA-002: readyForMerge is always false for fast mode, true for PR/release when all checks pass
-    readyForMerge: determineReadyForMerge(options.mode, summary, impact),
+    readyForMerge: !incomplete && determineReadyForMerge(options.mode, summary, impact),
     // Escalation metadata from risk assessment
     ...(riskAssessment.riskLevel ? { riskLevel: riskAssessment.riskLevel } : {}),
     ...(riskAssessment.escalatedChecks ? { escalatedChecks: riskAssessment.escalatedChecks } : {}),

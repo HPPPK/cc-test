@@ -1,3 +1,4 @@
+import { publicWebPermissionAllowed } from '../../server/services/publicWebCapability.js'
 import { z } from 'zod/v4'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import type { PermissionUpdate } from '../../types/permissions.js'
@@ -155,6 +156,8 @@ export const WebFetchTool = buildTool({
         suggestions: buildSuggestions(ruleContent),
       }
     }
+
+    if (publicWebPermissionAllowed('WebFetch', input)) return { behavior: 'allow', updatedInput: input }
 
     const allowRule = getRuleByContentsForTool(
       permissionContext,

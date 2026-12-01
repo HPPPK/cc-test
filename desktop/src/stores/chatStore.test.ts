@@ -209,6 +209,36 @@ function makeSession(overrides: Partial<PerSessionState> = {}): PerSessionState 
   }
 }
 
+describe('runtime-driven elapsed clock', () => {
+  it('starts on automatic continuation, keeps one clock through active frames, and resets only on a new turn', () => {
+    vi.useFakeTimers()
+    const id = 'automatic-workflow-clock'
+    useChatStore.setState({ sessions: { [id]: makeSession({ chatState: 'idle', elapsedSeconds: 112 }) } })
+    const receive = useChatStore.getState().handleServerMessage
+    try {
+      receive(id, { type: 'status', state: 'thinking' })
+      vi.advanceTimersByTime(2000)
+      expect(useChatStore.getState().sessions[id]?.elapsedSeconds).toBe(2)
+      const timer = useChatStore.getState().sessions[id]?.elapsedTimer
+      receive(id, { type: 'status', state: 'thinking' })
+      receive(id, { type: 'content_start', blockType: 'tool_use', toolName: 'Read', toolUseId: 'read-clock' })
+      vi.advanceTimersByTime(3000)
+      expect(useChatStore.getState().sessions[id]?.elapsedTimer).toBe(timer)
+      expect(useChatStore.getState().sessions[id]?.elapsedSeconds).toBe(5)
+      receive(id, { type: 'status', state: 'idle' })
+      expect(useChatStore.getState().sessions[id]?.elapsedTimer).toBeNull()
+      vi.advanceTimersByTime(2000)
+      expect(useChatStore.getState().sessions[id]?.elapsedSeconds).toBe(5)
+      receive(id, { type: 'content_start', blockType: 'text' })
+      vi.advanceTimersByTime(1000)
+      expect(useChatStore.getState().sessions[id]?.elapsedSeconds).toBe(1)
+    } finally {
+      receive(id, { type: 'status', state: 'idle' })
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('chatStore history mapping', () => {
   it('reconciles existing UI history when a socket is recreated after server cleanup', async () => {
     const sid = 'reconnect-remounted-socket'
@@ -2891,6 +2921,19 @@ Phase instructions: collect inputs
       summary: 'Found and fixed localStorage corruption.',
       result: 'Root cause was a stale session cache entry.',
       outputFile: '/tmp/agent-output.txt',
+    })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'system_notification', subtype: 'task_progress',
+      data: { task_id: 'agent-task-1', tool_use_id: 'agent-tool-1', summary: 'Late running progress' },
+    })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.['agent-task-1']?.status).toBe('completed')
+    vi.setSystemTime(new Date('2026-04-06T00:00:06.000Z'))
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, {
+      type: 'system_notification', subtype: 'task_started',
+      data: { task_id: 'agent-task-1', tool_use_id: 'agent-tool-2', description: 'Explicit new attempt' },
+    })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.backgroundAgentTasks?.['agent-task-1']).toMatchObject({
+      status: 'running', startedAt: Date.now(), toolUseId: 'agent-tool-2',
     })
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.messages).toHaveLength(0)
     vi.useRealTimers()

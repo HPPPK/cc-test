@@ -16,6 +16,9 @@ import {
   DEVELOPMENT_WORKFLOW_TEMPLATE_ID,
 } from './workflowDevelopmentBatchAgentPolicy.js'
 import { DEVELOPMENT_QUESTION_POLICY } from './workflowDevelopmentQuestionPolicy.js'
+import currentDevelopment from '../../../workflows/efficient-constrained-dev-debug-workflow-v5/workflows/efficient-constrained-dev-debug-workflow-v5.workflow.json'
+import { validateAndNormalizeWorkflowTemplate } from './workflowTemplateValidation.js'
+import { toWorkflowTemplate } from './workflowRuntimeTemplateService.js'
 
 const NOW = '2026-05-20T00:00:00.000Z'
 const SESSION_ID = 'workflow-runtime-service-test'
@@ -689,6 +692,22 @@ describe('WorkflowRuntimeService', () => {
     expect(prompt.content.match(/Development question policy \(takes precedence/g)).toHaveLength(1)
     expect(prompt.content.match(/run_in_background=true/g)).toHaveLength(1)
     expect(prompt.content).toContain('complete workflow_parallel_plan')
+  })
+
+  test('actual normalized default prompts expose managed preview and one finish decision from the declared rules', async () => {
+    const service = await makeService()
+    const normalized = validateAndNormalizeWorkflowTemplate({ ...currentDevelopment, source: 'pack' }, { basePath: 'fixture', source: 'import' })
+    if (!normalized.template) throw new Error('Invalid shipped development template')
+    const template = toWorkflowTemplate(normalized.template)
+    for (const id of ['local-preview', 'finish-memory']) {
+      const phases = template.phases.map((phase, index) => ({ id: phase.id, index, status: phase.id === id ? 'running' as const : 'created' as const, artifactPointers: [] }))
+      const state = makeState({ activePhaseId: id, runStatus: 'active', workflowStatus: 'running', templateSnapshot: template,
+        templateIdentity: { id: template.id, source: template.source, version: template.version },
+        phases, runtimeContract: readyRuntimeContract(phases) })
+      const prompt = await service.assemblePrompt({ state, userMessage: 'Continue the accepted phase.' })
+      expect(prompt.content).toContain(id === 'local-preview' ? 'Start App / Stop App controls as the only preview process owner' : 'one next-action question')
+      expect(prompt.content).not.toContain('Bash/PowerShell only for workflow-owned preview start/stop')
+    }
   })
 
   test('pause, resume, and stop preserve artifacts and transition history', async () => {

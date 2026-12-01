@@ -1,4 +1,5 @@
 import { toWorkflowTemplate } from '../services/workflowRuntimeTemplateService.js'
+import { WorkflowTemplateUpgradeService } from '../services/workflowTemplateUpgradeService.js'
 import { getWorkflowTimeline } from './workflowTimeline.js'
 import { scopeAmendmentStorageTransaction } from '../services/workflowScopeAmendment.js'
 import { isWorkflowReadyCompletionStatus } from '../services/workflowTypes.js'
@@ -706,6 +707,8 @@ async function handleWorkflowSessionRoute(
   workflowAction?: string,
 ): Promise<Response> {
   switch (workflowResource) {
+    case 'template-upgrade':
+      return await handleWorkflowTemplateUpgrade(req, sessionId)
     case 'timeline':
       if (req.method !== 'GET') return methodNotAllowed(req.method)
       return await getWorkflowTimeline(req, sessionId)
@@ -747,6 +750,36 @@ async function handleWorkflowSessionRoute(
     default:
       throw ApiError.notFound(`Unknown workflow resource: ${workflowResource}`)
   }
+}
+
+async function handleWorkflowTemplateUpgrade(req: Request, sessionId: string): Promise<Response> {
+  if (!['GET', 'POST'].includes(req.method)) return methodNotAllowed(req.method)
+  const workflowMetadata = await requireWorkflowSession(sessionId)
+  const service = new WorkflowTemplateUpgradeService(workflowSessionStateService, undefined,
+    id => getSessionChatState(id) !== 'idle' || conversationService.getPendingPermissionRequests(id).length > 0)
+  return enqueueWorkflowSessionTransition(sessionId, async () => {
+    try {
+      if (req.method === 'GET') return Response.json(await service.preview(sessionId))
+      const body = await req.json() as Record<string, unknown>
+      if (!Number.isSafeInteger(body.stateVersion) || typeof body.targetHash !== 'string' || typeof body.confirmationId !== 'string') {
+        return Response.json({ message: '必须先预览规则变化，再提交完整确认信息' }, { status: 400 })
+      }
+      const result = await service.confirm(sessionId, body as { stateVersion: number; targetHash: string; confirmationId: string })
+      // An idle CLI retains its original prompt and tool environment. Retire only
+      // this paused session; the next explicit resume binds the upgraded snapshot.
+      if (result.state.runStatus === 'paused'
+        && (result.changed || (await service.preview(sessionId)).blockers.length === 0)) {
+        await conversationService.stopSessionAndWait(sessionId)
+      }
+      const detail = await sessionService.getSession(sessionId)
+      if (!detail) throw ApiError.notFound(`Session not found: ${sessionId}`)
+      await workflowSessionCreateService.appendWorkflowMetadata(sessionId, detail.workDir || process.cwd(), stateToWorkflowMetadata(result.state, 'pointer' in result ? result.pointer : workflowMetadata.statePointer))
+      sendToSession(sessionId, workflowNotificationForDesktop({ type: 'system_notification', subtype: 'workflow_state', data: result.state }) as any)
+      return Response.json({ state: result.state, workflow: workflowSummaryFromState(result.state), changed: result.changed })
+    } catch (error) {
+      return Response.json({ message: error instanceof Error ? error.message : '工作流规则升级失败' }, { status: 409 })
+    }
+  })
 }
 
 async function handleWorkflowGitCheckpoints(
@@ -1187,7 +1220,12 @@ async function controlWorkflowPreview(
           reason: optionalString(request.reason, 'reason'),
         })
 
-    const { pointer } = await workflowSessionStateService.writeState(sessionId, result.state, { expectedStateVersion: stateRead.state.stateVersion })
+    const { pointer } = await workflowSessionStateService.writeState(sessionId, result.state, { expectedStateVersion: stateRead.state.stateVersion }).catch(async error => {
+      // A failed commit must not leave a new server invisible to the user's
+      // Stop App control. Release only the resource created by this action.
+      if (action === 'start') await workflowPreviewService.stopPreview(result.state, { reason: 'Preview state could not be saved.' })
+      throw error
+    })
     const detail = await sessionService.getSession(sessionId)
     if (!detail) throw ApiError.notFound(`Session not found: ${sessionId}`)
     const workDir = detail.workDir || process.cwd()

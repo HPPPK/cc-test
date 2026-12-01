@@ -4,6 +4,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
 import { loadQuarantineManifest, quarantinedPathSet } from './quarantine'
+import { resolveChangedFiles, type ChangeScope } from '../pr/changed-files'
 
 type CoverageMetric = {
   total: number
@@ -614,7 +615,7 @@ export function parseChangedLinesFromDiff(diff: string) {
 }
 
 function gitOutput(rootDir: string, args: string[]) {
-  const proc = Bun.spawnSync(['git', ...args], {
+  const proc = Bun.spawnSync(['git', '-c', 'core.quotepath=false', ...args], {
     cwd: rootDir,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -623,27 +624,24 @@ function gitOutput(rootDir: string, args: string[]) {
   return new TextDecoder().decode(proc.stdout)
 }
 
-function collectChangedLines(rootDir: string, baseRef?: string) {
-  const explicitBase = baseRef?.trim()
-  if (explicitBase) {
-    const diff = gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', `${explicitBase}...HEAD`, '--'])
-    return diff ? parseChangedLinesFromDiff(diff) : new Map<string, Set<number>>()
+export async function collectChangedLines(rootDir: string, baseRef?: string, scope: ChangeScope = process.env.QUALITY_GATE_CHANGE_SCOPE === 'branch' ? 'branch' : 'local') {
+  const selection = await resolveChangedFiles([], { rootDir, baseRef, scope })
+  const hasHead = Boolean(gitOutput(rootDir, ['rev-parse', '--verify', 'HEAD']))
+  const base = selection.source === 'working-tree' ? 'HEAD'
+    : gitOutput(rootDir, ['merge-base', selection.baseRef!, 'HEAD'])?.trim()
+  if (hasHead && !base) throw new Error(`Cannot resolve coverage comparison base: ${selection.baseRef}`)
+  // One diff against the merge base accounts for local insertions shifting
+  // committed lines. Merging base...HEAD counters with HEAD edits cannot.
+  const diff = hasHead ? gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', base!, '--']) : ''
+  if (diff === null) throw new Error(`Cannot read coverage diff against ${base}`)
+  const changed = parseChangedLinesFromDiff(diff)
+  for (const file of hasHead ? selection.untrackedFiles : selection.files) {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue
+    const absolute = join(rootDir, file)
+    if (!existsSync(absolute) || !statSync(absolute).isFile()) continue
+    changed.set(file, new Set(readFileSync(absolute, 'utf8').split(/\r?\n/).map((_, index) => index + 1)))
   }
-
-  const dirty = gitOutput(rootDir, ['diff', '--name-only', '--'])
-  if (dirty?.trim()) {
-    const diff = gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', 'HEAD', '--'])
-    return diff ? parseChangedLinesFromDiff(diff) : new Map<string, Set<number>>()
-  }
-
-  const branch = gitOutput(rootDir, ['branch', '--show-current'])?.trim()
-  const hasOriginMain = gitOutput(rootDir, ['rev-parse', '--verify', 'origin/main'])
-  if (branch && branch !== 'main' && hasOriginMain) {
-    const diff = gitOutput(rootDir, ['diff', '--unified=0', '--no-ext-diff', 'origin/main...HEAD', '--'])
-    return diff ? parseChangedLinesFromDiff(diff) : new Map<string, Set<number>>()
-  }
-
-  return new Map<string, Set<number>>()
+  return changed
 }
 
 /**
@@ -718,6 +716,9 @@ export function evaluateChangedLineCoverage(
   let covered = 0
 
   for (const [file, lines] of [...changedLines.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    // Static fixtures/config are data; malformed executable source is still
+    // counted below and cannot disappear merely because parsing fails.
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue
     const scope = scopes.find((candidate) => matchesScope(file, candidate))
     if (!scope) continue
 
@@ -1004,7 +1005,7 @@ export async function runCoverageGate(options: {
   const changedLineMinimum = thresholds.changedLines?.minimumPercent
   const changedLines = typeof changedLineMinimum === 'number'
     ? evaluateChangedLineCoverage(
-      collectChangedLines(rootDir, options.changedBaseRef ?? process.env.COVERAGE_BASE_REF),
+      await collectChangedLines(rootDir, options.changedBaseRef ?? process.env.COVERAGE_BASE_REF),
       coverageByFile,
       CHANGED_LINE_SCOPES,
       changedLineMinimum,

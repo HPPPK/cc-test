@@ -105,6 +105,9 @@ export function WorkflowTransitionControls({
   const routeTarget = workflowRouteTarget(workflow, t)
   const isJumpRoute = isNonLinearRouteTarget(workflow) && Boolean(routeTarget)
   const isReworkRoute = workflow.pendingRoute?.intent === 'rework_current_phase'
+  const isPauseRoute = workflow.pendingRoute?.intent === 'pause'
+  const isFinalConfirmation = !workflow.pendingRoute && workflow.phaseCount > 0
+    && workflow.activePhaseIndex === workflow.phaseCount - 1
   const scopeAmendment = isReworkRoute ? workflow.pendingRoute?.scopeAmendment : undefined
 
   const pendingTransitionMatchesCurrentConfirmation = Boolean(
@@ -193,9 +196,9 @@ export function WorkflowTransitionControls({
       <div className="flex items-start gap-3">
         <Icon />
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">{scopeAmendment ? t('workflows.transition.scopeConfirmTitle', { batch: scopeAmendment.batchId }) : t(isReworkRoute ? 'workflows.transition.reworkConfirmTitle' : 'workflows.transition.confirmTitle')}</h2>
+          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">{scopeAmendment ? t('workflows.transition.scopeConfirmTitle', { batch: scopeAmendment.batchId }) : t(isPauseRoute ? 'workflows.transition.pauseTitle' : isReworkRoute ? 'workflows.transition.reworkConfirmTitle' : 'workflows.transition.confirmTitle')}</h2>
           <p className="mt-1 text-xs leading-5 text-[var(--color-text-secondary)]">
-            {t(scopeAmendment ? 'workflows.transition.scopeConfirmDescription' : isReworkRoute ? 'workflows.transition.reworkConfirmDescription' : 'workflows.transition.confirmDescription')}
+            {t(scopeAmendment ? 'workflows.transition.scopeConfirmDescription' : isPauseRoute ? 'workflows.transition.pauseDescription' : isReworkRoute ? 'workflows.transition.reworkConfirmDescription' : isFinalConfirmation ? 'workflows.transition.finishDescription' : 'workflows.transition.confirmDescription')}
           </p>
         </div>
       </div>
@@ -208,7 +211,7 @@ export function WorkflowTransitionControls({
         <div className="text-xs font-semibold text-[var(--color-text-primary)]">{t('workflows.transition.summaryTitle')}</div>
         <ul className="mt-1.5 space-y-1 text-xs leading-5 text-[var(--color-text-secondary)]">
           <li>{t('workflows.transition.currentPhase', { phase: formatWorkflowPhaseSummary(workflow) })}</li>
-          <li>{t(scopeAmendment ? 'workflows.transition.scopeKeyResult' : isReworkRoute ? 'workflows.transition.reworkKeyResult' : 'workflows.transition.keyResult')}</li>
+          <li>{t(scopeAmendment ? 'workflows.transition.scopeKeyResult' : isPauseRoute ? 'workflows.transition.pauseKeyResult' : isReworkRoute ? 'workflows.transition.reworkKeyResult' : 'workflows.transition.keyResult')}</li>
           {scopeAmendment?.addWriteScopes.map(path => <li key={path}><code className="break-all">{path}</code></li>)}
           {scopeAmendment ? <li>{workflow.pendingRoute?.rationale}</li> : null}
           {routeTarget && !isReworkRoute ? <li>{t('workflows.transition.nextStep', { step: routeTarget })}</li> : null}
@@ -217,16 +220,16 @@ export function WorkflowTransitionControls({
 
       <div className="mt-3 grid gap-2 md:grid-cols-2">
         <OptionButton
-          icon={isReworkRoute ? 'refresh' : 'thumb_up'}
-          title={t(scopeAmendment ? 'workflows.transition.scopeApproveTitle' : isReworkRoute ? 'workflows.transition.retryTitle' : isJumpRoute ? 'workflows.transition.returnTitle' : 'workflows.transition.continueTitle')}
+          icon={isPauseRoute ? 'pause' : isReworkRoute ? 'refresh' : 'thumb_up'}
+          title={t(scopeAmendment ? 'workflows.transition.scopeApproveTitle' : isPauseRoute ? 'workflows.transition.pauseWorkflow' : isReworkRoute ? 'workflows.transition.retryTitle' : isJumpRoute ? 'workflows.transition.returnTitle' : isFinalConfirmation ? 'workflows.transition.finishWorkflow' : 'workflows.transition.continueTitle')}
           description={scopeAmendment ? t('workflows.transition.scopeApproveDescription') : isReworkRoute ? t('workflows.transition.retryDescription') : routeTarget ?? ''}
           disabled={transitionPending}
           onClick={() => submitTransition(onConfirm, 'confirm')}
         />
         <OptionButton
           icon="edit"
-          title={t('workflows.transition.adjustTitle')}
-          description={t('workflows.transition.adjustDescription')}
+          title={t(isPauseRoute ? 'workflows.transition.pauseCancel' : 'workflows.transition.adjustTitle')}
+          description={t(isPauseRoute ? 'workflows.transition.pauseCancelDescription' : 'workflows.transition.adjustDescription')}
           disabled={transitionPending}
           onClick={() => submitTransition(onReject, 'reject')}
         />

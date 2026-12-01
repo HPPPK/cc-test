@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "algorithm": "sha256",
-  "sourceRevision": "sha256-976f18801697d48cbba04b420908b705fea53af799a85e90bd39798ec352af46",
+  "sourceRevision": "sha256-d6afd21a24099d21f129d948fdb66d1a82e119a421a072f6228b001303fa7cc1",
   "files": {
     "README.md": "sha256-0991563cd425e07b1720f58c8bd4020f76b1da2753d512aee71979b65fb294cc",
-    "manifest.json": "sha256-592d00a254de5d8883c3d5f01b523f141b17d3656c1cee34f352a432fa8d72b1",
+    "manifest.json": "sha256-171bfb21002b62c40af6e82d4a8d090aa48fa60a1017104e1890a353c560b114",
     "model-capabilities/requirements.json": "sha256-96fb5184903f0ffd572bb127b43c53c5128dbc1b4488079a7a141a13265ba755",
-    "permissions/permissions.json": "sha256-714ec3a8ba6da4ea72d04ea98684c10a3662c295a6a303fcf5618f16f950e45a",
+    "permissions/permissions.json": "sha256-a544bf3b3d2a32f8ec3db9a5ab251db826dc31fc02bc821125337f813375bdd9",
     "skills/claude-code-read-grep-edit-bash-todo/SKILL.md": "sha256-20a7d873f18bf2fb424f38e388e966cc27a7709f61f94c781457e9485af6cad2",
     "skills/claude-code-todo-write/SKILL.md": "sha256-67d8687f12baf44a50c53c849de71d7282ccf7441f4deb79cd4a94f81541d5bb",
     "skills/codex-edit-and-test/SKILL.md": "sha256-c252bf6206d0ac40ac1289b53d96c7b584bff6fa1bddb7843f4348f189c8a2a5",
@@ -47,6 +47,6 @@
     "skills/workflow-local-preview-runner/SKILL.md": "sha256-4eef038d07fa72b12fa2832fb1c73a92d30655e7d41616980a05fceceab93b1d",
     "skills/workflow-memory-update/SKILL.md": "sha256-3da77edcecbcdd0486d7c1f775aa7e183dbdc84a5cc4bcb3245f09ff7316ba77",
     "tools/host-tools.json": "sha256-6420b72ec5186cf3660186fec080bf2008f02a9d694556b620ed0a7d0482cd60",
-    "workflows/efficient-constrained-dev-debug-workflow-v5.workflow.json": "sha256-5e3e9bcdaef7785d7810bb736bb3a93dffd85952115301e832e0cf19217b6455"
+    "workflows/efficient-constrained-dev-debug-workflow-v5.workflow.json": "sha256-e0fa526d68134ee7be52d5cd8e95b682ae6bd9fab220465476c7ab79d8102048"
   }
 }

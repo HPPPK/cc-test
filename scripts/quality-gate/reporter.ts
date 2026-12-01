@@ -46,11 +46,17 @@ function renderSummaryList(lines: string[], title: string, items: string[]) {
 }
 
 function renderFeedbackBanner(lines: string[], report: QualityGateReport) {
+  if (report.mode === 'local') {
+    const status = report.validationStatus?.toUpperCase() ?? 'INCOMPLETE'
+    lines.push(`${status === 'PASSED' ? '✅' : '⚠️'} **LOCAL VALIDATION: ${status}**`, '')
+    lines.push('> Merge approval is separate. Local verification never grants merge or release readiness.', '')
+    return
+  }
   // Fast mode: Always show DEVELOPMENT SIGNAL banner
   if (report.feedbackType === 'fast') {
     lines.push('⚠️ **DEVELOPMENT SIGNAL - NOT PR READY**', '')
     lines.push('> This is a quick feedback signal for local development.')
-    lines.push('> Run `bun run verify` for full PR verification.', '')
+    lines.push('> Run `bun run verify` for full local verification, then `bun run quality:pr` for merge readiness.', '')
     return
   }
 
@@ -60,7 +66,9 @@ function renderFeedbackBanner(lines: string[], report: QualityGateReport) {
     lines.push('> All required checks passed. This change is ready for merge.', '')
   } else if (report.mode === 'pr' || report.mode === 'release') {
     lines.push('❌ **PR READINESS: NOT READY**', '')
-    lines.push('> Some checks failed or were skipped. Review the results below.', '')
+    lines.push(report.impact?.blocked && report.validationStatus === 'passed'
+      ? '> Execution checks passed; merge approval requirements remain outstanding.'
+      : '> Required checks or merge approval are not satisfied. Review the results below.', '')
   }
 }
 
@@ -105,10 +113,14 @@ export function renderMarkdownReport(report: QualityGateReport) {
 
   if (report.impact) {
     lines.push(`- Changed files: ${report.impact.changedFiles ?? 'unknown'}`)
+    if (report.impact.changeSource) lines.push(`- Change source: ${report.impact.changeSource}`)
+    if (report.impact.baseRef) lines.push(`- Comparison base: ${report.impact.baseRef}`)
     lines.push(`- Areas: ${report.impact.areas.length ? report.impact.areas.join(', ') : 'none'}`)
     lines.push(`- Labels: ${report.impact.labels.length ? report.impact.labels.join(', ') : 'none'}`)
-    lines.push(`- Blocked by policy: ${report.impact.blocked === undefined ? 'unknown' : report.impact.blocked ? 'yes' : 'no'}`)
+    lines.push(`- Merge approval blocked by policy: ${report.impact.blocked === undefined ? 'unknown' : report.impact.blocked ? 'yes' : 'no'}`)
     lines.push('')
+    renderSummaryList(lines, 'Merge Approval Requirements', report.impact.approvalRequirements ?? [])
+    renderSummaryList(lines, 'Local Validation Failures', report.impact.validationFailures ?? [])
     renderSummaryList(lines, 'Required Local Checks', report.impact.requiredChecks)
     renderSummaryList(lines, 'Test Coverage Signals', report.impact.testCoverageSignals)
     renderSummaryList(lines, 'Risk Notes', report.impact.riskNotes)

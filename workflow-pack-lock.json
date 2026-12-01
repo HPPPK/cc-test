@@ -12,11 +12,11 @@
     },
     {
       "packId": "efficient-constrained-dev-debug-workflow-v5",
-      "packVersion": "35",
-      "workflowVersion": "35",
-      "sha256": "9a582f6183f69eae8f78ba9ffacd1ac9ce6838907a0b150344ed805f1b08fd34",
+      "packVersion": "38",
+      "workflowVersion": "38",
+      "sha256": "0e413ce5bc3ee231e692b1377eb196d47199a4dba4f2c1cdf7b115d58229d766",
       "entrypoint": "workflows/efficient-constrained-dev-debug-workflow-v5.workflow.json",
-      "sourceRevision": "sha256-976f18801697d48cbba04b420908b705fea53af799a85e90bd39798ec352af46",
+      "sourceRevision": "sha256-d6afd21a24099d21f129d948fdb66d1a82e119a421a072f6228b001303fa7cc1",
       "filename": "efficient-constrained-dev-debug-workflow-v5.zip"
     },
     {

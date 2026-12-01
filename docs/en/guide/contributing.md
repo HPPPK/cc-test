@@ -34,7 +34,9 @@ Before opening a normal PR, contributors and AI coding agents should run the sin
 bun run verify
 ```
 
-`bun run verify` is the one-command entrypoint and is equivalent to `bun run quality:pr`. This gate does not call real models, so every contributor can run it locally. It starts with an impact report, then actually runs the selected local gates for the changed paths: policy, desktop, server, adapters, native, docs, quarantine, and coverage. A non-zero exit means the branch is not ready for PR or push.
+`bun run verify` is full local verification, equivalent to `bun run quality:verify` (`--mode local`), without live model calls. It runs impact, policy, desktop, server, adapters, native, docs, quarantine and coverage checks as applicable. Tests, types, builds, coverage and missing same-area tests still fail local verification. Maintainer approval requirements are reported separately. A local pass never grants merge or release approval: `bun run quality:pr`, pre-push and CI retain that decision.
+
+Dirty worktrees default to staged, unstaged and untracked edits only. Clean branches compare with their upstream or matching origin branch, then main when no tracking ref exists. `PR_BASE_REF` explicitly selects the base and includes local edits. Invalid refs or unavailable comparison history fail without a silent fallback. Reports show the source and base. Merge checks retain the complete branch/PR range.
 
 The main quality report embeds the current test scope, result matrix, coverage summary, and links to the full coverage/JUnit/log artifacts:
 
@@ -47,7 +49,7 @@ artifacts/coverage/<timestamp>/coverage-report.md
 artifacts/coverage/<timestamp>/coverage-report.json
 ```
 
-Include the commands you ran and the report summary in your PR description. `quality:pr` / `quality:verify` remain available for contributors who prefer explicit quality command names, but docs and AI prompts should prefer `bun run verify`.
+Include commands and summaries in your PR. `quality:verify` validates locally; `quality:pr` checks merge readiness. Do not report a local pass as approval.
 
 The coverage gate does four things: measures source-only coverage, enforces the baseline ratchet, reports target gaps against 75-80%+ maintained-area goals, and enforces changed-line coverage for new or modified executable production lines. The current baseline lives in `scripts/quality-gate/coverage-baseline.json`, and CI compares against the base branch baseline when available. New PRs must not lower coverage beyond the allowed window. Changes to `coverage-baseline.json` or `coverage-thresholds.json` require the maintainer-only `allow-coverage-baseline-change` label. Quarantine entries must keep an owner, reviewAfter date, and exit criteria; once reviewAfter expires, the default server and coverage gates fail until maintainers review the entry.
 
@@ -69,7 +71,7 @@ Agents should handle failures in this order:
 2. If `Path-aware PR checks` failed, check for missing same-area tests, CLI core changes, or coverage policy changes. Do not bypass normal feature PRs with maintainer overrides.
 3. If `Coverage gate` failed, open `artifacts/coverage/<timestamp>/coverage-report.md` or `coverage-report.json`, then fix `changedLines.failures` and `failures` first. `targetGaps` are technical-debt signals; touched areas should still improve.
 4. If desktop/server/adapters/native/docs failed, read `artifacts/quality-runs/<timestamp>/logs/<lane>.log`, add tests or fix the build, then rerun the narrow command.
-5. After narrow checks pass, run `bun run verify` again. The agent may only claim ready when the final Summary has `failed=0`.
+5. After narrow checks pass, run `bun run verify` again. Report a local pass as local validation only; merge readiness additionally requires the `quality:pr` and CI approval results.
 
 External reference points:
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { ApiError } from '../api/client'
 
 const viewportMocks = vi.hoisted(() => ({
@@ -21,6 +21,12 @@ const apiMocks = vi.hoisted(() => ({
   stopWorkflowPreview: vi.fn(),
   exitWorkflow: vi.fn(),
   transitionWorkflow: vi.fn(),
+}))
+
+const upgradeApiMocks = vi.hoisted(() => ({ preview: vi.fn(), confirm: vi.fn() }))
+vi.mock('../api/workflowTemplateUpgrade', () => ({
+  previewWorkflowTemplateUpgrade: upgradeApiMocks.preview,
+  confirmWorkflowTemplateUpgrade: upgradeApiMocks.confirm,
 }))
 
 const tauriDialogMocks = vi.hoisted(() => ({
@@ -555,6 +561,61 @@ afterEach(() => {
 
 describe('ActiveSession task polling', () => {
 
+  it('renders one workflow upgrade entry across strict rerenders and session switches, and updates only the upgraded session', async () => {
+    const workflow: WorkflowSessionSummary = {
+      ...WORKFLOW_SUMMARY,
+      templateId: 'efficient-constrained-dev-debug-workflow-v5',
+      templateVersion: '35',
+      templateSource: 'user',
+      runStatus: 'paused',
+    }
+    const sessionIds = ['upgrade-first', 'upgrade-second']
+    useSessionStore.setState({
+      sessions: sessionIds.map(id => ({
+        id, title: id, workflow, messageCount: 1,
+        createdAt: '2026-05-20T00:00:00.000Z', modifiedAt: '2026-05-20T00:00:00.000Z',
+        projectPath: '/workspace/project', workDir: '/workspace/project', workDirExists: true,
+      })),
+      activeSessionId: sessionIds[0],
+    })
+    useTabStore.setState({
+      tabs: sessionIds.map(sessionId => ({ sessionId, title: sessionId, type: 'session' as const, status: 'idle' as const })),
+      activeTabId: sessionIds[0],
+    })
+    useChatStore.setState({ sessions: Object.fromEntries(sessionIds.map(id => [id, {
+      messages: [{ id: `${id}-message`, type: 'assistant_text', content: 'Retained work', timestamp: 1 }],
+      chatState: 'idle', connectionState: 'connected', streamingText: '', streamingToolInput: '',
+      activeToolUseId: null, activeToolName: null, activeThinkingId: null,
+      pendingPermission: null, pendingComputerUsePermission: null,
+      tokenUsage: { input_tokens: 0, output_tokens: 0 }, elapsedSeconds: 0, statusVerb: '',
+      slashCommands: [], agentTaskNotifications: {}, elapsedTimer: null,
+    }])) })
+    upgradeApiMocks.preview.mockResolvedValue({
+      sessionId: sessionIds[1], stateVersion: 12, currentVersion: '35', targetVersion: '36',
+      sourceHash: 'source', targetHash: 'target', confirmationId: 'confirmation',
+      eligible: true, alreadyCurrent: false, changes: ['公开资料补查'], blockers: [],
+    })
+    const upgraded = { ...workflow, templateVersion: '36', stateVersion: 13 }
+    upgradeApiMocks.confirm.mockResolvedValue({ workflow: upgraded })
+
+    const view = render(<StrictMode><ActiveSession /></StrictMode>)
+    expect(screen.getAllByRole('button', { name: '更新工作流规则' })).toHaveLength(1)
+    act(() => { useTabStore.setState({ activeTabId: sessionIds[1] }) })
+    view.rerender(<StrictMode><ActiveSession /></StrictMode>)
+    expect(screen.getAllByRole('button', { name: '更新工作流规则' })).toHaveLength(1)
+    expect(screen.getAllByTestId('workflow-session-strip')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '更新工作流规则' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认升级并保持暂停' }))
+    expect(await screen.findByText(/规则已更新/)).toBeInTheDocument()
+    expect(upgradeApiMocks.preview).toHaveBeenCalledWith('upgrade-second')
+    expect(upgradeApiMocks.confirm).toHaveBeenCalledWith('upgrade-second', expect.objectContaining({ confirmationId: 'confirmation' }))
+    expect(useSessionStore.getState().sessions.find(s => s.id === sessionIds[0])?.workflow?.templateVersion).toBe('35')
+    expect(useSessionStore.getState().sessions.find(s => s.id === sessionIds[1])?.workflow).toEqual(upgraded)
+    expect(useChatStore.getState().sessions[sessionIds[1]!]!.messages[0]).toMatchObject({ type: 'assistant_text', content: 'Retained work' })
+    expect(screen.getAllByRole('button', { name: '更新工作流规则' })).toHaveLength(1)
+  })
+
   it('confirms before leaving an active expert when selecting another expert', async () => {
     const { exitExpertMode, onEnterExpert, onClose } = renderExpertSwitchDialog()
 
@@ -1084,11 +1145,11 @@ describe('ActiveSession task polling', () => {
     expect(completionCard).not.toHaveTextContent(/Internal template contract/i)
   })
 
-  it('renders workflow preview controls and calls start and stop preview APIs', async () => {
+  it.each(['run-preview', 'local-preview'])('renders %s preview controls and calls start and stop preview APIs', async activePhaseId => {
     const sessionId = 'workflow-preview-session'
     const workflow: WorkflowSessionSummary = {
       ...WORKFLOW_SUMMARY,
-      activePhaseId: 'run-preview',
+      activePhaseId,
       activePhaseIndex: 3,
       phaseNames: ['Route', 'Plan', 'Implement', 'Run Preview', 'Ship'],
       preview: {
@@ -1097,6 +1158,7 @@ describe('ActiveSession task polling', () => {
         updatedAt: '2026-07-02T00:00:00.000Z',
       },
     }
+    if (activePhaseId === 'local-preview') delete workflow.preview
 
     useSessionStore.setState({
       sessions: [{
@@ -1145,7 +1207,7 @@ describe('ActiveSession task polling', () => {
 
     const previewControls = screen.getByTestId('workflow-preview-controls')
     expect(previewControls).toHaveTextContent(/local preview/i)
-    expect(previewControls).toHaveTextContent(/stopped/i)
+    expect(previewControls).toHaveTextContent(activePhaseId === 'local-preview' ? /idle/i : /stopped/i)
 
     fireEvent.click(within(previewControls).getByTestId('workflow-preview-start'))
 

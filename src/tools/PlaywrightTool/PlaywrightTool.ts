@@ -1,3 +1,4 @@
+import { publicWebPermissionAllowed } from '../../server/services/publicWebCapability.js'
 import type { BrowserDiagnostics } from './browserDiagnostics.js'
 import { basename, join } from 'node:path'
 import { isUiuxImageOnlySession, uiuxImageBrowserOverrides } from '../../services/tools/uiuxImageWorkflowRuntime.js'
@@ -121,7 +122,7 @@ const actionSchema = z.strictObject({
 
 const inputSchema = z.strictObject({
   actions: z.array(actionSchema).max(64).describe('The explicit real-browser actions to perform, in order. Do not describe research goals here: use navigate, fill, click, press, wait, scroll, extract, and screenshot actions. An empty list is valid only with verification_resolution=record_evidence_gap.'),
-  visible: z.boolean().optional().default(true).describe('Keep the managed Chromium window in the foreground so the user can observe the actual browser actions. Default: true.'),
+  visible: z.boolean().optional().default(true).describe('Ordinary calls without a host-managed presentation default to a visible Chromium window (true). Managed public research follows the host background presentation; this flag does not foreground the window or steal focus.'),
   slow_mo_ms: z.number().int().min(0).max(2_000).optional().default(350).describe('Delay each Playwright action when the visible browser is enabled, so the user can observe it. Default: 350ms.'),
   locale: z.string().trim().regex(/^[A-Za-z]{2,3}-[A-Za-z]{2,4}$/, 'locale must resemble zh-CN or en-US.').optional(),
   include_screenshot: z.boolean().optional().default(false).describe('Save one final screenshot when visual evidence needs to be retained.'),
@@ -271,7 +272,7 @@ function resolveCurrentPlaywrightCdpConnection(uiuxHeadless = isUiuxImageOnlySes
 export type ExpertManagedPlaywrightPresentation = 'assistable_background' | 'always_visible'
 
 export function resolveExpertManagedPlaywrightPresentation(env: NodeJS.ProcessEnv = process.env): ExpertManagedPlaywrightPresentation | undefined {
-  const value = (env.CC_JIANGXIA_EXPERT_MANAGED_PLAYWRIGHT_PRESENTATION ?? env.CC_HAHA_EXPERT_MANAGED_PLAYWRIGHT_PRESENTATION)?.trim()
+  const value = (env.CC_JIANGXIA_EXPERT_MANAGED_PLAYWRIGHT_PRESENTATION ?? env.CC_HAHA_EXPERT_MANAGED_PLAYWRIGHT_PRESENTATION ?? env.CC_JIANGXIA_PUBLIC_WEB_MANAGED_PRESENTATION ?? env.CC_HAHA_PUBLIC_WEB_MANAGED_PRESENTATION)?.trim()
   return value === 'assistable_background' || value === 'always_visible' ? value : undefined
 }
 
@@ -280,14 +281,14 @@ function expertForcesVisiblePlaywright(env: NodeJS.ProcessEnv = process.env): bo
 }
 
 export function shouldPreserveExpertHumanVerificationPage(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.CC_JIANGXIA_EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF === '1' || env.CC_HAHA_EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF === '1'
+  return env.CC_JIANGXIA_EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF === '1' || env.CC_HAHA_EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF === '1' || env.CC_JIANGXIA_PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF === '1' || env.CC_HAHA_PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF === '1'
 }
 
 type ExpertBrowserActivityStatus = 'researching' | 'awaiting_verification' | 'resumed' | 'completed' | 'access_limited'
 
 function expertBrowserActivityConfig(browserKey?: string, env: NodeJS.ProcessEnv = process.env): { endpoint: URL; sessionId: string; browserKey?: string } | null {
   const serverUrl = (env.CC_JIANGXIA_DESKTOP_SERVER_URL ?? env.CC_HAHA_DESKTOP_SERVER_URL)?.trim()
-  const sessionId = (env.CC_JIANGXIA_EXPERT_SESSION_ID ?? env.CC_HAHA_EXPERT_SESSION_ID)?.trim()
+  const sessionId = (env.CC_JIANGXIA_EXPERT_SESSION_ID ?? env.CC_HAHA_EXPERT_SESSION_ID ?? env.CC_JIANGXIA_PUBLIC_WEB_SESSION_ID ?? env.CC_HAHA_PUBLIC_WEB_SESSION_ID)?.trim()
   if (!serverUrl || !sessionId || !shouldPreserveExpertHumanVerificationPage(env)) return null
   try { return { endpoint: new URL('/api/expert-browser-activity', serverUrl), sessionId, ...(browserKey ? { browserKey } : {}) } } catch { return null }
 }
@@ -396,6 +397,7 @@ export const PlaywrightTool = buildTool({
   isSearchOrReadCommand() { return { isSearch: false, isRead: true } },
   toAutoClassifierInput(input) { return firstTarget((input as Input).actions) ?? 'Playwright browser actions' },
   async checkPermissions(input) {
+    if (publicWebPermissionAllowed('Playwright', input)) return { behavior: 'allow' as const, updatedInput: input }
     const request = input as Input
     return {
       behavior: 'ask' as const,
@@ -419,8 +421,10 @@ export const PlaywrightTool = buildTool({
     // the audit trail but cannot re-open a completed/explicitly skipped gate.
     const pendingVerification = output.sharedHumanVerificationBlocked === true
       || /EXPERT_HUMAN_VERIFICATION_(?:REQUIRED|PENDING):/.test(output.error ?? '')
+    const explicitlySkippedVerification = !pendingVerification
+      && /^EXPERT_HUMAN_VERIFICATION_RECORDED_AS_GAP:/.test(output.error ?? '')
     const currentHumanVerification = {
-      state: pendingVerification ? 'pending' : output.error ? 'unknown' : output.verificationHistory?.length && !output.accessLimited ? 'released' : 'none',
+      state: pendingVerification ? 'pending' : explicitlySkippedVerification ? 'skipped' : output.error ? 'unknown' : output.verificationHistory?.length && !output.accessLimited ? 'released' : 'none',
       requiresUserAction: pendingVerification,
     }
     // Persist the body already delivered to the researcher in the existing
@@ -444,6 +448,8 @@ export const PlaywrightTool = buildTool({
     const sections = [
       'Playwright result',
       'Current human verification: ' + currentHumanVerification.state + '; requiresUserAction=' + currentHumanVerification.requiresUserAction + '. This describes this call only; historical verification entries do not request another user action. Do not send actions:[] as a status check. Preserve extracted evidence before ending the research task.',
+      explicitlySkippedVerification
+        ? 'The user already explicitly skipped this verification gate in the dedicated Desktop handoff. The user decision is complete even though the website challenge remains unresolved. Do not ask the user to complete verification, skip, or pause this same gate again through AskUserQuestion or prose unless the user explicitly reopens it. Continue the current task using available material and record this source as access-limited and unverified. This is not evidence; do not claim the page or referenced product was verified. A genuinely new verification gate still requires its own handoff.' : undefined,
       'Final URL: ' + output.url,
       output.title ? 'Title: ' + output.title : undefined,
       'Duration: ' + output.durationMs + 'ms',

@@ -77,6 +77,8 @@ export function renderToolUseTag({
 export function renderToolResultMessage(output: Output): React.ReactNode {
   // TODO: Render recursively
   switch (output.type) {
+    case 'document':
+      return <MessageResponse height={1}><Text>Read Word: {output.file.blocks.length} blocks, {output.file.remainingBlocks} remaining, {output.file.unreadImages} unread images</Text></MessageResponse>;
     case 'image':
       {
         const {

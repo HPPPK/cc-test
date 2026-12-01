@@ -1,5 +1,5 @@
 import { usesDevelopmentQuestionBatches } from './workflowDevelopmentQuestionPolicy.js'
-import { DEVELOPMENT_BATCH_COMPLETION_ORDER } from './developmentToolExecutionPolicy.js'
+import { DEVELOPMENT_BATCH_COMPLETION_ORDER, developmentExecutionCapabilityPrompt } from './developmentToolExecutionPolicy.js'
 import { assessDependencyRisk, dependencyRiskDecisionOptions } from './workflowDependencyRiskPolicy.js'
 import { applyScopeAmendment, prepareScopeAmendment } from './workflowScopeAmendment.js'
 import { isWorkflowReadyCompletionStatus as isReadyCompletionStatus } from './workflowTypes.js'
@@ -62,6 +62,7 @@ import { resolveWorkflowSkillBindings } from './workflowSkillRegistry.js'
 import {
   BUNDLED_BRAINSTORMING_REFERENCE_ID,
   loadWorkflowBrainstormingContract,
+  loadWorkflowBindingContracts,
 } from './workflowBrainstormingFallback.js'
 import {
   DEVELOPMENT_WORKFLOW_TEMPLATE_ID,
@@ -1656,6 +1657,9 @@ export class WorkflowRuntimeService {
     const languagePolicy = workflowLanguagePolicy(input.userMessage, input.state.workflowLanguage)
     const skillCatalog = await this.loadSkillCatalog()
     const workflowPackId = selectedWorkflowPackId(template)
+    const workflowBindingContracts = await loadWorkflowBindingContracts(skillCatalog,
+      effectiveSkillBindings(definition, input.state)?.map(binding => typeof binding === 'string' ? binding : binding.id) ?? [],
+      workflowPackId, template.id)
     const resolvedSkillAvailability = definition
       ? resolveWorkflowSkillBindings(effectiveSkillBindings(definition, input.state), {
           installedSkillIds: nativeWorkflowSkillIds(skillCatalog, workflowPackId),
@@ -1666,7 +1670,10 @@ export class WorkflowRuntimeService {
       ? await loadWorkflowBrainstormingContract(skillCatalog, workflowPackId, template.id)
       : null
     const skillAvailability = withBundledBrainstormingFallback(
-      resolvedSkillAvailability,
+      resolvedSkillAvailability.map(binding => binding.id.startsWith('workflow:')
+        ? { ...binding, availability: workflowBindingContracts.some(contract => contract.id === binding.id) ? 'fallback' as const : 'disabled' as const,
+            fallbackContract: 'The selected workflow pack method is injected inline below. Do not invoke its logical identity through SkillTool.' }
+        : binding),
       brainstormingContract?.source === 'bundled' ? brainstormingContract.content : null,
     )
     const developmentBatchHandoff = developmentBatchHandoffPrompt(input.state)
@@ -1698,6 +1705,7 @@ export class WorkflowRuntimeService {
     const lines = [
       'Workflow mode',
       `Active phase: ${phase.id}`,
+      developmentExecutionCapabilityPrompt(input.state),
       compactDevelopmentPrompt ? currentTaskReceipts : '',
       compactDevelopmentPrompt && phase.id === DEVELOPMENT_IMPLEMENT_PHASE_ID ? developmentBatchNextActions(input.state, taskReceipts) : '',
       compactDevelopmentPrompt ? outstandingQuestion : '',
@@ -1705,6 +1713,7 @@ export class WorkflowRuntimeService {
         ? 'Context lookup: the current phase contract below and authoritative task receipts define the allowed work. Artifact names are on-demand pointers, not a checklist to reread. Do not load the complete template.snapshot.json, all stages, old reports or full chat history as routine intake. Read a specific accepted artifact only when needed for the current decision; use bounded sections when diagnosing a genuine contract conflict. Preserve permission, approval and completion gates.'
         : '',
       strictRuntimePrompt,
+      ...workflowBindingContracts.map(contract => `Runtime-injected workflow method: ${contract.id}\nThis is the complete selected-pack method, not a registered CLI SkillTool command. Follow it within current tool and phase permissions; do not call SkillTool with this identity.\n${contract.content}`),
       developmentBatchHandoff,
       compactDevelopmentPrompt ? '' : currentTaskReceipts,
       checkpointRestorePrompt,

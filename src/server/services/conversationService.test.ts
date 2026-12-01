@@ -31,6 +31,17 @@ type ChildEnvBuilder = {
 }
 
 describe('ConversationService expert tool policy', () => {
+  test('authorizes public workflow browser handoff without impersonating an Expert', async () => {
+    const service = new ConversationService() as unknown as ChildEnvBuilder
+    const ordinary = await service.buildChildEnv(process.cwd(), 'ws://127.0.0.1:57420/sdk/test')
+    const enabled = await service.buildChildEnv(process.cwd(), 'ws://127.0.0.1:57420/sdk/test', { workflowSessionId: 'workflow-public', publicWebRead: true })
+    expect(ordinary.CC_JIANGXIA_PUBLIC_WEB_READ).toBeUndefined()
+    expect(enabled.CC_JIANGXIA_PUBLIC_WEB_READ).toBe('1')
+    expect(enabled.CC_JIANGXIA_PUBLIC_WEB_SESSION_ID).toBe('workflow-public')
+    expect(enabled.CC_JIANGXIA_PUBLIC_WEB_MANAGED_PRESENTATION).toBe('assistable_background')
+    expect(enabled.CC_JIANGXIA_PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF).toBe('1')
+    expect(enabled.CC_JIANGXIA_EXPERT_SESSION_ID).toBeUndefined()
+  })
   test('passes a de-duplicated expert deny list to the spawned CLI', () => {
     const service = new ConversationService() as unknown as CliArgBuilder
 

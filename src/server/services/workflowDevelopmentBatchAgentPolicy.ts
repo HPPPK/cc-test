@@ -692,6 +692,19 @@ export function inspectDevelopmentReviewerOutcome(content: string, riskContext: 
   const issues: string[] = []
   const outcomes: DevelopmentReviewerOutcome[] = []
   for (const match of content.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) candidates.push(match[1])
+  // The live Reviewer can append its final receipt after narrative evidence.
+  // Only a standalone terminal object qualifies, never inline quotes/examples.
+  const lines = content.trimEnd().split(/\r?\n/)
+  for (let index = 1; index < lines.length; index += 1) {
+    if (!/^ {0,3}\{/.test(lines[index]!)) continue
+    const previous = lines.slice(0, index).filter(line => line.trim()).at(-1)?.trim() ?? ''
+    if (/^(?:example|sample|示例|例如|格式示例|引用|格式说明)\s*[:：]$/i.test(previous)) continue
+    const candidate = lines.slice(index).join('\n')
+    try {
+      const parsed = JSON.parse(candidate)
+      if (isRecord(parsed) && isRecord(parsed.workflowReview)) candidates.push(candidate)
+    } catch {}
+  }
   for (const candidate of candidates) {
     try {
       const parsed = JSON.parse(candidate.trim())

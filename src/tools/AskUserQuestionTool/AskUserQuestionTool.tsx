@@ -28,6 +28,7 @@ const questionOptionSchema = lazySchema(() => z.strictObject({
 
 const questionSchema = lazySchema(() => {
   const commonFields = {
+    reask: z.object({ issueId: z.string().min(1), reason: z.string().min(1) }).optional().describe('Workflow only: when the user explicitly requests a new decision on an answered question, reference its latest issueId and explain that request. Otherwise saved answers are reused.'),
     id: z.string().min(1).optional().describe('Stable question ID. Use this for workflow questions so a structured reply can be matched without relying on display text.'),
     prompt: z.string().min(1).optional().describe('Canonical question prompt shown to the user.'),
     question: z.string().min(1).optional().describe('Legacy alias for prompt. Use prompt for new workflow questions.'),

@@ -223,9 +223,17 @@ function formatBackgroundTaskDuration(durationMs?: number) {
   return `${minutes}m ${seconds % 60}s`
 }
 
-function BackgroundTaskEventCard({ message, sessionId }: { message: BackgroundTaskEvent; sessionId?: string | null }) {
+export function BackgroundTaskEventCard({ message, sessionId }: { message: BackgroundTaskEvent; sessionId?: string | null }) {
   const t = useTranslation()
-  const { task } = message
+  const currentTask = useChatStore(state => sessionId ? state.sessions[sessionId]?.backgroundAgentTasks?.[message.task.taskId] : undefined)
+  const task = currentTask ?? message.task
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (task.status !== 'running') return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [task.status, task.startedAt])
   const agentCall = useChatStore(state => sessionId ? state.sessions[sessionId]?.messages.find(item =>
     item.type === 'tool_use' && item.toolUseId === task.toolUseId) : undefined)
   const role = agentCall?.type === 'tool_use' && agentCall.input && typeof agentCall.input === 'object'
@@ -237,7 +245,9 @@ function BackgroundTaskEventCard({ message, sessionId }: { message: BackgroundTa
   const isBlocked = task.status === 'blocked'
   const isFailed = task.status === 'failed'
   const isStopped = task.status === 'stopped'
-  const duration = formatBackgroundTaskDuration(task.usage?.durationMs)
+  const duration = formatBackgroundTaskDuration(isRunning
+    ? Math.max(task.usage?.durationMs ?? 0, now - task.startedAt)
+    : task.usage?.durationMs ?? Math.max(0, task.updatedAt - task.startedAt))
   const detail = task.summary || task.lastToolName || task.description || task.outputFile || task.taskId
   const label = getBackgroundTaskLabel(task.taskType, t)
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { evaluateChangePolicy, selectFastLaneTests } from './change-policy.js'
-import { changedFilesForLocalPrCheck } from './changed-files.js'
+import { resolveChangedFiles } from './changed-files.js'
 
 function parseListArg(name: string) {
   const index = process.argv.indexOf(name)
@@ -19,7 +19,7 @@ function parseListArg(name: string) {
 
 async function changedFiles() {
   const files = parseListArg('--files')
-  return changedFilesForLocalPrCheck(files)
+  return resolveChangedFiles(files, { scope: process.env.QUALITY_GATE_CHANGE_SCOPE === 'branch' ? 'branch' : 'local' })
 }
 
 function commandList(result: ReturnType<typeof evaluateChangePolicy>) {
@@ -131,7 +131,8 @@ if (process.env.ALLOW_COVERAGE_BASELINE_CHANGE === '1') {
   labels.push('allow-coverage-baseline-change')
 }
 
-const files = await changedFiles()
+const selection = await changedFiles()
+const files = selection.files
 const result = evaluateChangePolicy(files, labels)
 const commands = commandList(result)
 const warnings = [...coverageWarnings(result.files)]
@@ -141,9 +142,11 @@ const notes = riskNotes(result.files)
 // 获取 fast-lane 测试选择
 const fastLaneSelection = selectFastLaneTests(files)
 
-console.log('# PR impact report')
+console.log('# Change impact report')
 console.log('')
 console.log(`Changed files: ${result.files.length}`)
+console.log(`Change source: ${selection.source}`)
+console.log(`Comparison base: ${selection.baseRef ?? 'explicit file list'}`)
 console.log(`Areas: ${result.areas.length ? result.areas.join(', ') : 'none'}`)
 console.log(`Labels: ${result.labels.length ? result.labels.join(', ') : 'none'}`)
 console.log(`Blocked: ${result.blocked ? 'yes' : 'no'}`)
@@ -154,6 +157,11 @@ if (result.blockingReason) {
     console.log(`- ${reason}`)
   }
 }
+
+console.log('\n## Approval requirements')
+for (const reason of result.approvalRequirements) console.log(`- ${reason}`)
+console.log('\n## Validation failures')
+for (const reason of result.validationFailures) console.log(`- ${reason}`)
 
 console.log('')
 console.log('## Required local checks')
@@ -286,3 +294,7 @@ console.log('## Agent/model testing policy')
 console.log('- Default PR gate should not call real models or live providers.')
 console.log('- Cover agent behavior with mock CLI, request-shape assertions, transcript fixtures, and provider capability tests.')
 console.log('- Run live-model smoke tests only in maintainer-controlled workflows with secrets, rate limits, and explicit labels.')
+
+// Approval is informational during local verification; missing regression
+// evidence remains a real local failure even if an override exists in env.
+if (process.env.QUALITY_GATE_CHANGE_SCOPE !== 'branch' && result.validationFailures.length) process.exit(1)

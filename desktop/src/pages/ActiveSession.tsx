@@ -39,6 +39,7 @@ import {
 } from '../components/workflow/WorkflowComponents'
 import { WorkflowTransitionControls } from '../components/workflow/WorkflowTransitionControls'
 import { WorkflowTimeline } from '../components/workflow/WorkflowTimeline'
+import { WorkflowTemplateUpgradeControls } from '../components/workflow/WorkflowTemplateUpgradeControls'
 import { WorkflowCompletionStatusCard } from '../components/workflow/WorkflowCompletionStatusCard'
 import { formatWorkflowPhaseSummary } from '../components/workflow/workflowPhaseDisplay'
 import { ExpertInfoSidebar } from '../components/experts/ExpertInfoSidebar'
@@ -516,7 +517,7 @@ function WorkflowPreviewControls({
 }) {
   const preview = workflow.preview
   const isRunning = preview?.status === 'running' || preview?.status === 'starting'
-  const showControls = workflow.activePhaseId === 'run-preview' || Boolean(preview)
+  const showControls = ['run-preview', 'local-preview'].includes(workflow.activePhaseId ?? '') || Boolean(preview)
   if (!showControls) return null
 
   return (
@@ -1057,7 +1058,7 @@ export function ActiveSession() {
     workflowDisplay.status !== 'completed' &&
     workflowDisplay.status !== 'stale-template' &&
     workflowDisplay.status !== 'missing-template' &&
-    (workflowDisplay.activePhaseId === 'run-preview' || Boolean(workflowDisplay.preview))
+    (['run-preview', 'local-preview'].includes(workflowDisplay.activePhaseId ?? '') || Boolean(workflowDisplay.preview))
   const workflowTransitionCard = canShowWorkflowControls ? (
     <WorkflowTransitionControls
       sessionId={activeTabId ?? undefined}
@@ -1411,6 +1412,12 @@ export function ActiveSession() {
                   workflow={workflowDisplay}
                   compact={isCompletedWorkflow}
                 />
+                {!isCompletedWorkflow && workflowDisplay.templateId === 'efficient-constrained-dev-debug-workflow-v5' && (
+                  <WorkflowTemplateUpgradeControls key={`workflow-template-upgrade:${activeTabId}`} sessionId={activeTabId!} onUpgraded={result => {
+                    useSessionStore.setState(state => ({ sessions: state.sessions.map(candidate => candidate.id === activeTabId
+                      ? { ...candidate, workflow: result.workflow, modifiedAt: new Date().toISOString() } : candidate) }))
+                  }} />
+                )}
                 <WorkflowTimeline
                   key={activeTabId}
                   sessionId={activeTabId!}

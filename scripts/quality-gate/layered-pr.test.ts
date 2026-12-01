@@ -228,15 +228,13 @@ describe('PR readiness output labeling', () => {
 })
 
 describe('CA-001 verification: verify command mapping', () => {
-  test('verify script maps to quality:pr', () => {
-    // CA-001: Preserve `bun run verify` / `quality:pr` as PR readiness entrypoint
-    // This test verifies the package.json mapping is preserved
+  test('verify runs local validation while quality:pr retains merge approval', () => {
 
     // Read package.json scripts
     const pkg = require('../../package.json') as { scripts: Record<string, string> }
 
-    // verify should map to quality:pr
-    expect(pkg.scripts['verify']).toBe('bun run quality:pr')
+    expect(pkg.scripts['verify']).toBe('bun run quality:verify')
+    expect(pkg.scripts['quality:verify']).toBe('bun run quality:gate --mode local')
 
     // quality:pr should run quality:gate with --mode pr
     expect(pkg.scripts['quality:pr']).toBe('bun run quality:gate --mode pr')

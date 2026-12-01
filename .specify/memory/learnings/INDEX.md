@@ -1,5 +1,10 @@
 # Project Learning Index
 
+- Seven-stage runtime repair: [shell, wait, receipt, method identity, local browser and preview boundaries](./learn-2026-11-27-seven-stage-runtime-boundaries.md). Preserve literal eval programs, distinguish timeout from failure and PID from HTTP readiness, and keep declared local validation separate from public-web access.
+- Workflow answered but still suspended after an identical question is reissued: [question replay request binding defect](./learn-2026-11-26-question-replay-request-binding.md). Implemented persisted-answer replay and explicit decision rounds, with handler/Write regression coverage. Distinguish content identity, request IDs, accepted acknowledgements and executable state; historical mentor-session attribution remains unverified.
+- Public material checks, browser verification skips, Word images and old workflow snapshots: [shared capability and model-result boundaries](./learn-2026-11-26-public-material-capability.md). Keep declarations/runtime/prompts aligned; a skipped challenge is a completed user decision but not source evidence; image submission is not image understanding.
+- Local verification versus merge approval, and worktree versus branch scope: [current verification contract](./learn-2026-11-26-question-replay-request-binding.md#current-verification-contract-subsequent-user-authorized-fix). `verify` validates locally; `quality:pr` retains approval. Do not use exemptions or silently fall back from invalid comparison refs.
+
 - Workflow Agent queued forever after a failure notification: [pending task failure and Reviewer contract boundaries](./learn-2026-11-16-workflow-pending-agent-failure.md). Applies to background dispatch, TaskOutput, batch reset, Reviewer results and desktop status.
 - Windows native verification while the desktop app is running: [locked native target and isolated checks](./learn-2026-06-15-runtime-switch-rollback-and-locked-native-target-a91d4b2c7.md). `check:native` defaults to a separate Cargo target on Windows; preserve explicit overrides and do not interrupt the user's app.
 

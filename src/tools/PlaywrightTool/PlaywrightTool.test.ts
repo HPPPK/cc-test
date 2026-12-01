@@ -34,6 +34,20 @@ describe('PlaywrightTool', () => {
     expect(Object.keys(value)).toEqual(['actions', 'visible', 'slow_mo_ms', 'include_screenshot'])
   })
 
+  test('describes ordinary visibility defaults without overriding managed background presentation', async () => {
+    const schema = PlaywrightTool.inputSchema
+    expect(schema.parse({ actions: [{ type: 'extract' }] }).visible).toBe(true)
+    expect(schema.parse({ actions: [{ type: 'extract' }], visible: false }).visible).toBe(false)
+    expect(schema.shape.visible.description).toContain('Ordinary calls without a host-managed presentation')
+    expect(schema.shape.visible.description).toContain('does not foreground the window or steal focus')
+    expect(schema.shape.visible.description).not.toContain('Keep the managed Chromium window in the foreground')
+    const prompt = await PlaywrightTool.prompt()
+    expect(prompt).toContain('Managed public research follows the host background presentation')
+    expect(prompt).toContain('same-page human verification')
+    expect(prompt).toContain('does not foreground the window or steal focus')
+    expect(prompt).not.toContain('Actions are visible to the user by default')
+  })
+
   test('places the compact machine-readable action ledger before large page text', () => {
     const result = PlaywrightTool.mapToolResultToToolResultBlockParam({
       url: 'https://example.com/pricing',
@@ -347,4 +361,23 @@ test('current verification ledger overrides old history and never turns an ordin
     const encoded = String(mapped.content).match(/encoding="base64">([^<]+)/)![1]!
     expect(JSON.parse(Buffer.from(encoded, 'base64').toString()).currentHumanVerification).toEqual(expected)
   }
+})
+
+test('an explicit verification skip is a completed user decision before the audit ledger, while its source remains unread', () => {
+  const base = { url: 'https://www.google.com/sorry/?challenge=' + 'x'.repeat(1200), title: 'Security verification', text: '', links: [], durationMs: 1, steps: [], truncated: false, accessLimited: true,
+    verificationGateId: 'explicitly-skipped-gate',
+    error: 'EXPERT_HUMAN_VERIFICATION_RECORDED_AS_GAP: CAPTCHA. This verification remains unresolved; no browser action was executed and the original page is preserved.',
+    verificationHistory: [{ detail: 'EXPERT_HUMAN_VERIFICATION_REQUIRED: original challenge' }] }
+  const content = String(PlaywrightTool.mapToolResultToToolResultBlockParam(base, 'skip-result').content)
+  expect(content.slice(0, 1000)).toContain('Current human verification: skipped; requiresUserAction=false')
+  expect(content.slice(0, 1000)).toContain('The user already explicitly skipped this verification gate')
+  expect(content.slice(0, 1000)).toContain('Do not ask the user to complete verification, skip, or pause this same gate again')
+  expect(content).toContain('This is not evidence')
+  const ledger = JSON.parse(Buffer.from(content.match(/encoding="base64">([^<]+)/)![1]!, 'base64').toString())
+  expect(ledger.currentHumanVerification).toEqual({ state: 'skipped', requiresUserAction: false })
+  expect(ledger.textExtracted).toBe(false)
+  expect(ledger.accessLimited).toBe(true)
+  const pending = String(PlaywrightTool.mapToolResultToToolResultBlockParam({ ...base, error: 'EXPERT_HUMAN_VERIFICATION_REQUIRED: new challenge' }, 'new-gate').content)
+  expect(pending).toContain('Current human verification: pending; requiresUserAction=true')
+  expect(pending).not.toContain('The user already explicitly skipped this verification gate')
 })

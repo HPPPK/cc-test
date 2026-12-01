@@ -20,7 +20,7 @@ async function run(cmd: string[], options: { optional?: boolean } = {}) {
 
 async function changedFiles() {
   const explicit = process.argv.slice(2).filter((arg) => !arg.startsWith('--'))
-  return changedFilesForLocalPrCheck(explicit)
+  return changedFilesForLocalPrCheck(explicit, { scope: 'branch' })
 }
 
 const files = await changedFiles()

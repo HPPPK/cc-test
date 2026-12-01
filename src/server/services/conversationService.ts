@@ -104,6 +104,7 @@ export type SessionStartOptions = {
   sessionId?: string
   disallowedTools?: string[]
   workflowSessionId?: string
+  publicWebRead?: boolean
   workflowSystemPrompt?: string
   expertSystemPrompt?: string
   expertRuntimeBindingKey?: string
@@ -1256,6 +1257,9 @@ export class ConversationService {
     delete cleanEnv.CC_JIANGXIA_EXPERT_RESEARCH_ARTIFACT_POLICY
     delete cleanEnv.CC_HAHA_EXPERT_RESEARCH_ARTIFACT_POLICY
     delete cleanEnv.CC_JIANGXIA_EXPERT_SESSION_ID
+    for (const prefix of ['CC_JIANGXIA_', 'CC_HAHA_']) {
+      for (const key of ['PUBLIC_WEB_READ', 'PUBLIC_WEB_SESSION_ID', 'PUBLIC_WEB_MANAGED_PRESENTATION', 'PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF']) delete cleanEnv[`${prefix}${key}`]
+    }
     delete cleanEnv.CC_HAHA_EXPERT_SESSION_ID
     delete cleanEnv.CC_JIANGXIA_EXPERT_SHARED_PLAYWRIGHT_SESSION_ID
     delete cleanEnv.CC_HAHA_EXPERT_SHARED_PLAYWRIGHT_SESSION_ID
@@ -1404,6 +1408,12 @@ export class ConversationService {
       setJiangxiaEnvAliases(childEnv, 'DESKTOP_AWAIT_MCP_TIMEOUT_MS', '5000')
       if (options?.workflowSessionId) {
         setJiangxiaEnvAliases(childEnv, 'WORKFLOW_SESSION_ID', options.workflowSessionId)
+        if (options.publicWebRead) {
+          setJiangxiaEnvAliases(childEnv, 'PUBLIC_WEB_READ', '1')
+          setJiangxiaEnvAliases(childEnv, 'PUBLIC_WEB_SESSION_ID', options.workflowSessionId)
+          setJiangxiaEnvAliases(childEnv, 'PUBLIC_WEB_MANAGED_PRESENTATION', 'assistable_background')
+          setJiangxiaEnvAliases(childEnv, 'PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF', '1')
+        }
       }
       // A Playwright-installed Chromium is also the approved local
       // visual-QA renderer for Expert HTML. This applies to every active Expert
@@ -1446,6 +1456,7 @@ export class ConversationService {
       }
       if (options?.expertBrowserHumanVerificationHandoff) {
         setJiangxiaEnvAliases(childEnv, 'EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF', '1')
+        if (options.expertSessionId) setJiangxiaEnvAliases(childEnv, 'PUBLIC_WEB_READ', '1')
       }
       if (options?.expertBrowserVerificationFallbackSearchEngines?.length) {
         setJiangxiaEnvAliases(

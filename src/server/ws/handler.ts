@@ -52,8 +52,14 @@ import {
   markAskUserQuestionIssuesStale,
   recordAskUserQuestionAnswer,
   recordAskUserQuestionIssue,
+  getWorkflowQuestionReplay,
+  getWorkflowQuestionReaskViolation,
+  hasOpenWorkflowQuestionReplay,
+  workflowQuestionFingerprint,
+  reconcileWorkflowQuestionReplayWait,
 } from '../services/workflowCompletionGate.js'
 import { loadCurrentWorkflowTemplate } from '../services/workflowRuntimeTemplateService.js'
+import { workflowHasPublicWebRead } from '../services/publicWebCapability.js'
 import { isManagedWorkflowAgentTaskState } from '../services/workflowAgentTaskStateService.js'
 import { buildWorkflowFinalReport } from '../services/workflowFinalReport.js'
 import {
@@ -618,7 +624,11 @@ export const handleWebSocket = {
           break
 
         case 'permission_response':
-          void handlePermissionResponse(ws, message).catch((error) => sendWorkflowError(ws, error))
+          void handlePermissionResponse(ws, message).catch((error) => {
+            sendMessage(ws, { type: 'permission_response_ack', requestId: message.requestId, status: 'rejected',
+              message: 'The answer transaction did not complete. Your question remains recoverable; retry the response.' })
+            sendWorkflowError(ws, error)
+          })
           break
 
         case 'computer_use_permission_response':
@@ -1482,13 +1492,13 @@ async function handlePermissionResponse(
 
   const delivered = askUserQuestionAnswer
     ? await enqueueWorkflowSessionTransition(sessionId, async () => {
-        await recordWorkflowAskUserQuestionAnswer(sessionId, message.requestId, message.updatedInput as Record<string, unknown>)
+        const answeredInput = await recordWorkflowAskUserQuestionAnswer(sessionId, message.requestId, message.updatedInput as Record<string, unknown>)
         return conversationService.respondToPermission(
           sessionId,
           message.requestId,
           message.allowed,
           message.rule,
-          message.updatedInput,
+          answeredInput,
         )
       })
     : pendingAskUserQuestion
@@ -1665,6 +1675,24 @@ async function recordWorkflowAskUserQuestion(
   const stateRead = await workflowSessionStateService.readState(sessionId)
   if (!stateRead.exists || !stateRead.state || !isWorkflowSessionState(stateRead.state)) return request
 
+  // Re-emission of the same transport request must not deny the original
+  // pending call. Restore its one card before the new-question policy runs.
+  const openRequestIssues = stateRead.state.activePhaseId
+    ? stateRead.state.runtimeContract?.phaseStates[stateRead.state.activePhaseId]?.issues.filter(issue =>
+        issue.source === 'ask-user-question' && issue.status === 'open' && issue.questionRequestId === request.requestId) ?? []
+    : []
+  if (openRequestIssues.length) {
+    const unanswered = getWorkflowQuestionReplay(stateRead.state, askUserQuestionPrompts(request.input)).questions
+    const matches = unanswered.length === openRequestIssues.length && unanswered.every(question =>
+      openRequestIssues.some(issue => issue.questionFingerprint === workflowQuestionFingerprint(question)))
+    if (matches) return requestWithWorkflowQuestionContext({ ...request, input: {
+      ...(request.input as Record<string, unknown>), questions: unanswered,
+    } }, workflowQuestionContextForRequest(stateRead.state, request))
+    broadcastServerMessageToSession(sessionId, { type: 'error', code: 'WORKFLOW_QUESTION_REQUEST_CONFLICT',
+      message: 'A pending question request was re-emitted with different or unprovable content. The original card and its answer binding remain intact; use that card or retry the current phase.', retryable: true })
+    return null
+  }
+
   // The persisted workflow state is authoritative here. The CLI-side app state
   // can be stale across launch/resume, so reject invalid cards before the
   // desktop receives a selectable permission request.
@@ -1695,14 +1723,54 @@ async function recordWorkflowAskUserQuestion(
   const questions = askUserQuestionPrompts(request.input)
   if (!questions.length) return request
 
+  const reaskViolation = getWorkflowQuestionReaskViolation(stateRead.state, questions)
+  if (reaskViolation) {
+    conversationService.respondToPermission(sessionId, request.requestId, false, undefined, undefined, reaskViolation)
+    return null
+  }
+  const replay = getWorkflowQuestionReplay(stateRead.state, questions)
+  if (hasOpenWorkflowQuestionReplay(stateRead.state, questions)) {
+    const sameRequest = stateRead.state.runtimeContract?.phaseStates[stateRead.state.activePhaseId!]?.issues
+      .some(issue => issue.source === 'ask-user-question' && issue.status === 'open' && issue.questionRequestId === request.requestId)
+    if (!sameRequest) {
+      conversationService.respondToPermission(sessionId, request.requestId, false, undefined, undefined,
+        'WORKFLOW_QUESTION_ALREADY_PENDING: await the existing card before issuing another batch containing the same decision.')
+      return null
+    }
+  }
+  if (!replay.questions.length) {
+    const otherPendingQuestions = conversationService.getPendingPermissionRequests(sessionId)
+      .some(item => item.toolName === 'AskUserQuestion' && item.requestId !== request.requestId)
+    const recovered = otherPendingQuestions ? stateRead.state
+      : reconcileWorkflowQuestionReplayWait(stateRead.state, replay.issueIds, new Date().toISOString())
+    if (recovered !== stateRead.state) {
+      const written = await workflowSessionStateService.updateState(sessionId, () => recovered,
+        { expectedStateVersion: stateRead.state.stateVersion })
+      await appendWorkflowStateMetadata(sessionId, written.state, written.pointer)
+      sendToSession(sessionId, workflowNotificationForDesktop({ type: 'system_notification', subtype: 'workflow_state', data: written.state }) as ServerMessage)
+    }
+    const delivered = conversationService.respondToPermission(sessionId, request.requestId, true, undefined,
+      { ...(request.input as Record<string, unknown>), answers: replay.answers })
+    if (!delivered) broadcastServerMessageToSession(sessionId, { type: 'error', code: 'WORKFLOW_QUESTION_REPLAY_DELIVERY_FAILED', message: 'Saved answers remain available; retry the current phase to reconnect the question runtime.', retryable: true })
+    return null
+  }
+  // Show only unanswered questions. The runtime retains the original input so
+  // saved answers can be merged into the eventual transport response.
+  if (replay.questions.length !== questions.length) request = { ...request, input: {
+    ...(request.input as Record<string, unknown>), questions: replay.questions,
+  } }
+
   const now = new Date().toISOString()
   const candidate = recordAskUserQuestionIssue(stateRead.state, {
     requestId: request.requestId,
     ...(request.toolUseId ? { toolUseId: request.toolUseId } : {}),
-    questions,
+    questions: replay.questions,
+    questionInput: request.input as Record<string, unknown>,
     now,
   })
-  if (candidate === stateRead.state) return request
+  if (candidate === stateRead.state) {
+    return requestWithWorkflowQuestionContext(request, workflowQuestionContextForRequest(stateRead.state, request))
+  }
 
   const written = await workflowSessionStateService.updateState(
     sessionId,
@@ -1801,18 +1869,33 @@ async function recordWorkflowAskUserQuestionAnswer(
   sessionId: string,
   requestId: string,
   input: Record<string, unknown>,
-): Promise<void> {
+): Promise<Record<string, unknown>> {
   const stateRead = await workflowSessionStateService.readState(sessionId)
-  if (!stateRead.exists || !stateRead.state || !isWorkflowSessionState(stateRead.state)) return
+  if (!stateRead.exists || !stateRead.state || !isWorkflowSessionState(stateRead.state)) return input
+  const pending = conversationService.getPendingPermissionRequests(sessionId)
+    .find(request => request.requestId === requestId && request.toolName === 'AskUserQuestion')
+  const replay = getWorkflowQuestionReplay(stateRead.state, askUserQuestionPrompts(pending?.input ?? input))
+  input = { ...input, answers: { ...normalizedAskUserQuestionAnswers(input), ...replay.answers } }
   const answers = normalizedAskUserQuestionAnswers(input)
-  if (!Object.keys(answers).length) return
+  if (!Object.keys(answers).length) return input
 
   const candidate = recordAskUserQuestionAnswer(stateRead.state, {
     requestId,
     answers,
     now: new Date().toISOString(),
   })
-  if (candidate === stateRead.state) return
+  if (candidate === stateRead.state) {
+    const issues = stateRead.state.activePhaseId
+      ? stateRead.state.runtimeContract?.phaseStates[stateRead.state.activePhaseId]?.issues ?? [] : []
+    const recorded = issues.filter(issue => issue.source === 'ask-user-question' && issue.questionRequestId === requestId && issue.answerReceivedAt)
+    if (!recorded.length && stateRead.state.runtimeContract) throw new Error('WORKFLOW_QUESTION_BINDING_MISSING: no persisted question matches this answer; retry the current phase without discarding its history.')
+    // A transport retry is not a new user decision. Deliver exactly the saved
+    // receipt even when a stale client resubmits a different display value.
+    for (const issue of recorded) {
+      if (issue.answer && typeof issue.answer === 'object' && !Array.isArray(issue.answer)) Object.assign(answers, issue.answer)
+    }
+    return { ...input, answers }
+  }
 
   const written = await workflowSessionStateService.updateState(
     sessionId,
@@ -1825,6 +1908,7 @@ async function recordWorkflowAskUserQuestionAnswer(
     subtype: 'workflow_state',
     data: written.state,
   }) as ServerMessage)
+  return input
 }
 
 function askUserQuestionKeys(question: { id?: string; question?: string; prompt?: string; header?: string }): string[] {
@@ -7000,6 +7084,7 @@ async function getRuntimeSettingsWithWorkflowPolicy(
   const workflowSettings = workflowIsActive
     ? {
         workflowSessionId: sessionId,
+        publicWebRead: workflowHasPublicWebRead(workflowState),
         ...(workflowSystemPrompt ? { workflowSystemPrompt } : {}),
       }
     : {}

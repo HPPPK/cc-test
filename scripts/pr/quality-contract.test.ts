@@ -41,8 +41,8 @@ describe('feature quality contract', () => {
     const englishContributing = readFileSync('docs/en/guide/contributing.md', 'utf8')
     const rootContributing = readFileSync('CONTRIBUTING.md', 'utf8')
 
-    expect(packageJson.scripts?.verify).toBe('bun run quality:pr')
-    expect(packageJson.scripts?.['quality:verify']).toBe('bun run quality:pr')
+    expect(packageJson.scripts?.verify).toBe('bun run quality:verify')
+    expect(packageJson.scripts?.['quality:verify']).toBe('bun run quality:gate --mode local')
     expect(packageJson.scripts?.['quality:push']).toBe('bun run quality:gate --mode pr --skip coverage')
     expect(packageJson.scripts?.['check:persistence-upgrade']).toBe('bun run scripts/quality-gate/persistence-upgrade.ts')
     expect(prePushHook).toContain('bun run quality:push')

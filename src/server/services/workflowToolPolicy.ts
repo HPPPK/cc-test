@@ -1,4 +1,5 @@
 import { DEVELOPMENT_QUESTION_BATCH_LIMIT, usesDevelopmentQuestionBatches } from './workflowDevelopmentQuestionPolicy.js'
+import { PUBLIC_WEB_READ_CAPABILITY, PUBLIC_WEB_TOOL_NAMES, publicWebCapabilityPrompt, resolveWorkflowPublicWebCapability } from './publicWebCapability.js'
 import { WORKFLOW_COMPLETION_STATUS_GUIDANCE } from './workflowTypes.js'
 import * as path from 'node:path'
 ﻿import type { WorkflowPhaseActionPolicy, WorkflowPhaseDefinition, WorkflowSessionState, WorkflowTemplate } from './workflowTypes.js'
@@ -55,6 +56,9 @@ export const WORKFLOW_PHASE_SCOPED_TOOL_NAMES = [
 ] as const
 
 export const WORKFLOW_PHASE_CONFIGURABLE_TOOL_NAMES = [
+  'WorkflowBrowser',
+  ...PUBLIC_WEB_TOOL_NAMES,
+  'WebSearch',
   ...WORKFLOW_PHASE_READ_ONLY_TOOLS,
   ...WORKFLOW_PHASE_ASSISTIVE_TOOLS,
   ...WORKFLOW_PHASE_RUNTIME_TOOL_NAMES,
@@ -125,6 +129,7 @@ export function concreteToolNamesForWorkflowCapability(value: string): string[] 
   const rawValue = value.trim()
   const normalized = rawValue.toLowerCase()
   if (!normalized) return []
+  if (normalized === PUBLIC_WEB_READ_CAPABILITY) return [...PUBLIC_WEB_TOOL_NAMES]
 
   const exactToolName = WORKFLOW_PHASE_CONFIGURABLE_TOOL_NAMES.find(
     (toolName) => toolName === rawValue,
@@ -655,6 +660,7 @@ export function getWorkflowPhaseDisallowedTools(
     ...getWorkflowUnavailableSearchToolNames(ripgrepStatus),
     ...forbidden,
   ])
+  if (resolveWorkflowPublicWebCapability(state).enabled) denied.add('WebSearch')
 
   // An explicit allowedTools/toolAccess list is a real allow-list. Keep only
   // the protocol tools that are required to ask/complete the current phase;
@@ -689,6 +695,13 @@ export function isWorkflowPhaseToolDenied(
     return true
   }
   return getWorkflowPhaseDisallowedTools(state).includes(toolName)
+}
+
+export function workflowHasLocalBrowser(state: WorkflowSessionState | null | undefined): boolean {
+  if (!isActiveWorkflowState(state)) return false
+  const phase = state.templateSnapshot?.phases?.find(candidate => candidate.id === state.activePhaseId)
+  const declared = [...(phase?.toolPolicy?.allowedTools ?? []), ...(phase?.runtimeContract?.allowedTools ?? []), ...(phase?.runtimeContract?.toolAccess?.allowed ?? [])]
+  return declared.includes('WorkflowBrowser') && !isWorkflowPhaseToolDenied('WorkflowBrowser', state)
 }
 
 export function getWorkflowToolDenialMessage(
@@ -825,6 +838,8 @@ export function getWorkflowPromptToolGuidance(
 
   return [
     'Workflow-only tools',
+    'Repeated answered questions reuse the saved answer; unanswered questions reuse the existing card. Only when the user explicitly requests a new choice, set q.reask={issueId: the latest answered issue id, reason: the user-requested basis for choosing again} to start a new decision round while retaining answer history.',
+    publicWebCapabilityPrompt(resolveWorkflowPublicWebCapability(state)),
     usesDevelopmentQuestionBatches(state) ? 'Use the single Development question policy in the workflow runtime contract; do not restate it.' : necessaryQuestionPolicy
       ? 'AskUserQuestion in this phase uses the necessary-question schema branch: call exactly one question with blocksCompletion: true, non-empty blockingReason and answerImpact, and 2–4 user-answer choices. Use this card only when the answer is required for current-phase work; otherwise continue with a conservative default instead of calling AskUserQuestion.'
       : null,

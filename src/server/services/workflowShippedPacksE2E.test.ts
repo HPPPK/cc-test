@@ -629,8 +629,11 @@ describe('shipped workflow packs deterministic end-to-end protocol coverage', ()
           instructions?: string
           executionRules?: string[]
           toolPolicy?: { allowedTools?: string[] }
+          actionPolicy?: { allowedActions?: string[] }
+          contract?: { actionPolicy?: { allowedActions?: string[] } }
           runtimeContract?: {
-            toolAccess?: { allowed?: string[] }
+            allowedActions?: string[]
+            toolAccess?: { allowed?: string[]; requiresExplicitUserConfirmation?: string[] }
             questionPolicy?: { maxQuestionCount?: number; requireAnswerProcessingBeforeNextQuestion?: boolean }
           }
           evidencePolicy?: {
@@ -643,7 +646,23 @@ describe('shipped workflow packs deterministic end-to-end protocol coverage', ()
     const development = await loadTemplate('efficient-constrained-dev-debug-workflow-v5.zip')
     const developmentIntake = development.phases.find((phase) => phase.id === 'route-context')
     const developmentPhase = (id: string) => development.phases.find((phase) => phase.id === id)?.instructions ?? ''
-    expect(development.version).toBe('35')
+    expect(development.version).toBe('38')
+    for (const phase of development.phases) {
+      if (['route-context', 'scope-plan'].includes(phase.id)) {
+        expect(phase.toolPolicy?.allowedTools).toContain('public_web_read')
+        expect(phase.actionPolicy?.allowedActions).toContain('public_web_read')
+        expect(phase.runtimeContract?.allowedActions).toEqual(phase.actionPolicy?.allowedActions)
+        expect(phase.contract?.actionPolicy?.allowedActions).toEqual(phase.actionPolicy?.allowedActions)
+        expect(phase.runtimeContract?.toolAccess?.allowed).toContain('public_web_read')
+        expect(phase.runtimeContract?.toolAccess?.requiresExplicitUserConfirmation).not.toContain('network')
+        expect(phase.instructions).toContain('Playwright for public search discovery and dynamic pages, and WebFetch for a known public URL')
+        expect(phase.instructions).toContain('Do not use WebSearch or request search API keys')
+        expect(phase.instructions).toContain('dedicated same-page human-verification handoff')
+        expect(phase.executionRules?.join('\n')).not.toContain('or network actions')
+      } else {
+        expect(phase.toolPolicy?.allowedTools).not.toContain('public_web_read')
+      }
+    }
     expect(developmentPhase('delegate-implement')).toContain('run_in_background=true')
     expect(developmentPhase('delegate-implement')).toContain('Reviewer uses file reads and recorded evidence only')
     expect(developmentPhase('delegate-implement')).toContain('Unfinished Coder work is not a Reviewer rejection')
@@ -672,6 +691,7 @@ describe('shipped workflow packs deterministic end-to-end protocol coverage', ()
     expect(developmentPhase('route-context')).not.toContain('AskUserQuestion packet')
     expect(developmentPhase('route-context')).not.toContain('Mandatory multi-outcome clarification prerequisite')
     const feature = await loadTemplate('feature-extension-workflow-v8.zip')
+    expect(feature.phases.every(phase => !phase.toolPolicy?.allowedTools?.includes('public_web_read'))).toBe(true)
     const featureIntake = feature.phases.find((phase) => phase.id === 'feature-memory-plan')
     const featurePhase = (id: string) => feature.phases.find((phase) => phase.id === id)?.instructions ?? ''
     expect(feature.version).toBe('22')
@@ -699,6 +719,7 @@ describe('shipped workflow packs deterministic end-to-end protocol coverage', ()
     expect(featurePhase('feature-finish-memory')).toContain('Non-blocking archive')
 
     const debug = await loadTemplate('debug-repair-workflow-v8.zip')
+    expect(debug.phases.every(phase => !phase.toolPolicy?.allowedTools?.includes('public_web_read'))).toBe(true)
     const debugIntake = debug.phases.find((phase) => phase.id === 'debug-memory-intake')
     const debugPhase = (id: string) => debug.phases.find((phase) => phase.id === id)?.instructions ?? ''
     expect(debug.version).toBe('23')
