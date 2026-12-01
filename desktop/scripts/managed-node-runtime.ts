@@ -1,5 +1,15 @@
 export const MANAGED_NODE_VERSION = '22.23.1'
 
+export function managedNodeExtractionCommand(windows: boolean, archivePath: string, destination: string): string[] {
+  if (!windows) return ['tar', '-xzf', archivePath, '-C', destination]
+  const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'"
+  // Use the two-argument .NET API supported by Windows PowerShell 5.1 instead
+  // of loading a PowerShell 7 Archive module inherited through PSModulePath.
+  return ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+    "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+      + `[System.IO.Compression.ZipFile]::ExtractToDirectory(${literal(archivePath)}, ${literal(destination)})`]
+}
+
 export function getManagedNodeRuntime(targetTriple: string) {
   const targets: Record<string, { platform: string; sha256: string }> = {
     'x86_64-pc-windows-msvc': { platform: 'win-x64', sha256: '7df0bc9375723f4a86b3aa1b7cc73342423d9677a8df4538aca31a049e309c29' },

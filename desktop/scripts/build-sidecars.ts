@@ -1,4 +1,4 @@
-import { getManagedNodeRuntime } from './managed-node-runtime.js'
+import { getManagedNodeRuntime, managedNodeExtractionCommand } from './managed-node-runtime.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -313,10 +313,7 @@ async function buildBundledNodeRuntime() {
       throw new Error(`[build-sidecars] Node runtime checksum mismatch: expected ${managedNode.sha256}, got ${actualSha256}`)
     }
 
-    const escapePowerShellLiteral = (value: string) => value.replaceAll("'", "''")
-    const extractCommand = managedNode.windows
-      ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${escapePowerShellLiteral(archivePath)}' -DestinationPath '${escapePowerShellLiteral(cacheRoot)}' -Force`]
-      : ['tar', '-xzf', archivePath, '-C', cacheRoot]
+    const extractCommand = managedNodeExtractionCommand(managedNode.windows, archivePath, cacheRoot)
     const proc = Bun.spawn(extractCommand, {
       cwd: repoRoot,
       stdout: 'inherit',
