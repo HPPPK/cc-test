@@ -210,7 +210,9 @@ afterEach(async () => {
   if (originalServerAuthRequired === undefined) delete process.env.SERVER_AUTH_REQUIRED
   else process.env.SERVER_AUTH_REQUIRED = originalServerAuthRequired
 
-  await fs.rm(tmpDir, { recursive: true, force: true })
+  // Windows may briefly retain file handles after forced server/socket close.
+  // Bound transient cleanup retries; persistent teardown failures still fail.
+  await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 describe('remote H5 auth and CORS integration', () => {
