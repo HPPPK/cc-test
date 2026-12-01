@@ -50,6 +50,41 @@ test('changed-line coverage uses current worktree lines, includes new files and 
   }
 }, 30_000)
 
+test('standalone block closers are not executable lines, but calls on the same line still require coverage', () => {
+  const source = [
+    'async function commit() {',
+    '  for (;;) {',
+    '    try {',
+    '      await rename()',
+    '      break',
+    '    } catch (error) {',
+    '      if (!retryable(error)) throw error',
+    '      await delay()',
+    '    }',
+    '  }',
+    '} afterCommit()',
+    'uncoveredSideEffect()',
+  ].join('\n')
+  const lines = runtimeSourceLines(source, 'src/server/commit.ts')!
+  expect(lines.has(9)).toBe(false)
+  expect(lines.has(10)).toBe(false)
+  expect(lines.has(11)).toBe(true)
+  expect(lines.has(12)).toBe(true)
+  const scopes = [{ id: 'server', title: 'server', includePrefixes: ['src/server/'] }]
+  const coverage = new Map([['src/server/commit.ts', { suiteId: 'server',
+    executableLines: new Set([4, 7, 8, 9, 10, 11, 12]), coveredLines: new Set([4, 7, 8, 11]) }]])
+  const result = evaluateChangedLineCoverage(new Map([['src/server/commit.ts', new Set([4, 7, 8, 9, 10, 11])]]), coverage, scopes, 90,
+    { readSource: () => source })
+  expect(result.total).toBe(4)
+  expect(result.pct).toBe(100)
+  expect(result.failures).toEqual([])
+  const missingCall = evaluateChangedLineCoverage(new Map([['src/server/commit.ts', new Set([9, 10, 11, 12])]]), coverage, scopes, 90,
+    { readSource: () => source })
+  expect(missingCall.total).toBe(2)
+  expect(missingCall.pct).toBe(50)
+  expect(missingCall.failures).toHaveLength(1)
+})
+
 test('static fixtures are not executable changed lines, but malformed TypeScript still counts', () => {
   const result = evaluateChangedLineCoverage(new Map([
     ['src/server/fixture.json', new Set([1])], ['src/server/broken.ts', new Set([1])],

@@ -9154,7 +9154,7 @@ describe('strict UIUX real image delivery gate', () => {
       callback({ type: 'result', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } })
 
       if (imageOnly && (!structured || premature || wrongRead)) await waitForCondition(() => sendMessage.mock.calls.some(([, content]) => typeof content === 'string' && content.includes('<strict-visual-image-generation-review-recovery>')))
-      else await new Promise((resolve) => setTimeout(resolve, 20))
+      else await waitForCondition(() => parseSentMessages(ws).some((message) => message.type === 'message_complete'))
       expect(sendMessage.mock.calls.some(([, content]) => typeof content === 'string' && content.includes('<strict-visual-image-generation-review-recovery>'))).toBe(imageOnly && (!structured || premature || wrongRead))
       if (!imageOnly || (structured && !premature && !wrongRead)) expect(parseSentMessages(ws)).toContainEqual(expect.objectContaining({ type: 'message_complete' }))
     } finally {

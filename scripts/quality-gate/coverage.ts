@@ -674,6 +674,9 @@ export function runtimeSourceLines(source: string, file: string): Set<number> | 
     if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && node.isTypeOnly) return
     if (node.kind === ts.SyntaxKind.CommaToken && (ts.isNamedImports(node.parent) || ts.isNamedExports(node.parent))) return
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return
+    // A block's closing delimiter has no runtime operation. Bun can still emit
+    // a zero-hit DA entry for it after an awaited catch/loop continuation.
+    if (node.kind === ts.SyntaxKind.CloseBraceToken && ts.isBlock(node.parent)) return
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
       visit(node.expression)
       return
