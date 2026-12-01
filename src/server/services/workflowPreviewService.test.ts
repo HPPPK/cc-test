@@ -83,6 +83,50 @@ function baseWorkflowState(workspaceRoot: string): WorkflowSessionState {
 }
 
 describe('WorkflowPreviewService', () => {
+  test.each(['stdout', 'stderr'] as const)('only probes URLs emitted on %s, not URLs embedded in the startup command', async (stream) => {
+    const child = new childProcess.ChildProcess()
+    Object.defineProperties(child, {
+      stdin: { value: new PassThrough() }, stdout: { value: new PassThrough() }, stderr: { value: new PassThrough() },
+    })
+    const spawn = spyOn(childProcess, 'spawn').mockReturnValue(child)
+    const fetchPage = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ready'))
+    const emittedUrl = 'http://127.0.0.1:54322/'
+    const timer = setTimeout(() => child[stream]!.emit('data', `${emittedUrl}\n`), 20)
+    try {
+      const started = await new WorkflowPreviewService({ readinessTimeoutMs: 1000 }).startPreview(baseWorkflowState(tmpDir), {
+        command: 'fixture-preview --source http://127.0.0.1:54321/',
+      })
+      expect(started.preview).toMatchObject({ status: 'running', detectedUrl: emittedUrl, detectedPort: 54322 })
+      expect(fetchPage.mock.calls.map(([url]) => url)).toEqual([emittedUrl])
+    } finally {
+      clearTimeout(timer)
+      child.emit('exit', 0, null)
+      spawn.mockRestore()
+      fetchPage.mockRestore()
+    }
+  })
+
+  test('keeps a command-only URL unverified even if another local server would answer it', async () => {
+    const child = new childProcess.ChildProcess()
+    Object.defineProperties(child, {
+      stdin: { value: new PassThrough() }, stdout: { value: new PassThrough() }, stderr: { value: new PassThrough() },
+    })
+    const spawn = spyOn(childProcess, 'spawn').mockReturnValue(child)
+    const fetchPage = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('unrelated local page'))
+    try {
+      const started = await new WorkflowPreviewService({ readinessTimeoutMs: 0 }).startPreview(baseWorkflowState(tmpDir), {
+        command: 'fixture-preview --source http://127.0.0.1/',
+      })
+      expect(started.preview.status).toBe('starting')
+      expect(started.preview.detectedUrl).toBeUndefined()
+      expect(fetchPage).not.toHaveBeenCalled()
+    } finally {
+      child.emit('exit', 0, null)
+      spawn.mockRestore()
+      fetchPage.mockRestore()
+    }
+  })
+
   test('starts a zero-dependency HTML project through the same managed preview controls', async () => {
     await fs.writeFile(path.join(tmpDir, 'index.html'), '<h1>Native managed preview</h1>')
     const service = new WorkflowPreviewService()
