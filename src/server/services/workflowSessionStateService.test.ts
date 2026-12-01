@@ -119,6 +119,55 @@ function makeState(overrides: Record<string, unknown> = {}): Record<string, unkn
 }
 
 describe('WorkflowSessionStateService', () => {
+  test.each(['EPERM', 'EACCES', 'EBUSY'])('retries a transient %s while preserving the previous state until atomic replacement succeeds', async code => {
+    const service = new WorkflowSessionStateService()
+    const seeded = await service.writeState(SESSION_ID, makeState())
+    const previous = await fs.readFile(statePath(), 'utf8')
+    const rename = fs.rename
+    const sources: string[] = []
+    const failure = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === statePath()) {
+        sources.push(String(from))
+        if (sources.length < 3) {
+          expect(await fs.readFile(statePath(), 'utf8')).toBe(previous)
+          throw Object.assign(new Error('fixture transient file lock'), { code })
+        }
+      }
+      return rename(from, to)
+    })
+    try {
+      const saved = await service.updateState(SESSION_ID, current => ({ ...current, workflowStatus: 'pending-confirmation' }))
+      expect(saved.state.stateVersion).toBe((seeded.state.stateVersion ?? 0) + 1)
+      expect((await service.readState(SESSION_ID)).state?.workflowStatus).toBe('pending-confirmation')
+      expect(sources).toHaveLength(3)
+      expect(new Set(sources).size).toBe(1)
+      expect((await fs.readdir(path.dirname(statePath()))).filter(name => name.includes('.tmp.'))).toEqual([])
+    } finally { failure.mockRestore() }
+  })
+
+  test.each([{ code: 'EPERM', attempts: 5 }, { code: 'EIO', attempts: 1 }])('bounds $code replacement failures without losing the previous state or the next update', async ({ code, attempts }) => {
+    const service = new WorkflowSessionStateService()
+    await service.writeState(SESSION_ID, makeState())
+    const previous = await fs.readFile(statePath(), 'utf8')
+    const rename = fs.rename
+    let calls = 0
+    const failure = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to) === statePath()) {
+        calls++
+        throw Object.assign(new Error('fixture persistent replacement failure'), { code })
+      }
+      return rename(from, to)
+    })
+    try {
+      await expect(service.updateState(SESSION_ID, current => ({ ...current, workflowStatus: 'running' })))
+        .rejects.toThrow('fixture persistent replacement failure')
+      expect(calls).toBe(attempts)
+      expect(await fs.readFile(statePath(), 'utf8')).toBe(previous)
+      expect((await fs.readdir(path.dirname(statePath()))).filter(name => name.includes('.tmp.'))).toEqual([])
+    } finally { failure.mockRestore() }
+    expect((await service.updateState(SESSION_ID, current => ({ ...current, workflowStatus: 'running' }))).state.workflowStatus).toBe('running')
+  })
+
   test.each(['commit', 'stale', 'missing-state', 'state-write-failure'] as const)('scope amendment storage transaction handles %s without split file/state authority', async scenario => {
     const fixture = await createScopeAmendmentFixture(path.join(tmpDir, 'scope-workspace'), SESSION_ID)
     const service = new WorkflowSessionStateService()

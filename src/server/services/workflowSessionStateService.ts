@@ -139,7 +139,15 @@ async function atomicWriteJson(filePath: string, value: unknown): Promise<void> 
 
   try {
     await fs.writeFile(tmpFile, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
-    await fs.rename(tmpFile, filePath)
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tmpFile, filePath)
+        break
+      } catch (error) {
+        if (attempt === 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(errnoCode(error) ?? '')) throw error
+        await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)))
+      }
+    }
   } catch (error) {
     await fs.unlink(tmpFile).catch(() => {})
     throw ApiError.internal(`Failed to write workflow artifact: ${error}`)
