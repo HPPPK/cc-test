@@ -89,9 +89,9 @@ describe('WorkflowPreviewService', () => {
       stdin: { value: new PassThrough() }, stdout: { value: new PassThrough() }, stderr: { value: new PassThrough() },
     })
     const spawn = spyOn(childProcess, 'spawn').mockReturnValue(child)
-    const fetchPage = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ready'))
+    const fetchPage = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ready'))
     const emittedUrl = 'http://127.0.0.1:54322/'
-    const timer = setTimeout(() => child[stream].emit('data', `${emittedUrl}\n`), 20)
+    const timer = setTimeout(() => child[stream]!.emit('data', `${emittedUrl}\n`), 20)
     try {
       const started = await new WorkflowPreviewService({ readinessTimeoutMs: 1000 }).startPreview(baseWorkflowState(tmpDir), {
         command: 'fixture-preview --source http://127.0.0.1:54321/',
@@ -112,7 +112,7 @@ describe('WorkflowPreviewService', () => {
       stdin: { value: new PassThrough() }, stdout: { value: new PassThrough() }, stderr: { value: new PassThrough() },
     })
     const spawn = spyOn(childProcess, 'spawn').mockReturnValue(child)
-    const fetchPage = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('unrelated local page'))
+    const fetchPage = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('unrelated local page'))
     try {
       const started = await new WorkflowPreviewService({ readinessTimeoutMs: 0 }).startPreview(baseWorkflowState(tmpDir), {
         command: 'fixture-preview --source http://127.0.0.1/',
