@@ -1395,7 +1395,10 @@ describe('ActiveSession task polling', () => {
     })
   })
 
-  it('shows the active follow-up workflow on a completed workflow strip', () => {
+  it.each([
+    ['feature-extension', 'Feature Extension'],
+    ['efficient-constrained-dev-debug-workflow-v5-with-a-very-long-follow-up-name', 'Efficient Constrained Dev Debug Workflow V5 With A Very Long Follow Up Name'],
+  ])('keeps the full follow-up name accessible and actions disabled for %s', (templateId, displayName) => {
     const sessionId = 'workflow-completed-with-follow-up-session'
     const workflow: WorkflowSessionSummary = {
       ...WORKFLOW_SUMMARY,
@@ -1403,7 +1406,7 @@ describe('ActiveSession task polling', () => {
       activeWorkflowRunId: 'run-feature-follow-up',
       workflowRuns: [
         { id: 'run-original', templateId: 'agent-development', status: 'completed', artifacts: [], historyCount: 1, createdAt: '2026-05-20T00:00:00.000Z', updatedAt: '2026-05-20T00:10:00.000Z' },
-        { id: 'run-feature-follow-up', templateId: 'feature-extension', status: 'active', primaryLabel: 'enhancement', artifacts: [], historyCount: 1, createdAt: '2026-05-20T00:11:00.000Z', updatedAt: '2026-05-20T00:11:00.000Z' },
+        { id: 'run-feature-follow-up', templateId, status: 'active', primaryLabel: 'enhancement', artifacts: [], historyCount: 1, createdAt: '2026-05-20T00:11:00.000Z', updatedAt: '2026-05-20T00:11:00.000Z' },
       ],
     }
 
@@ -1453,7 +1456,8 @@ describe('ActiveSession task polling', () => {
     render(<ActiveSession />)
 
     const strip = screen.getByTestId('completed-workflow-strip')
-    expect(within(strip).getByTestId('active-follow-up-workflow')).toHaveTextContent(/next: feature extension \u00b7 active/i)
+    expect(within(strip).getByTestId('active-follow-up-workflow')).toHaveTextContent(`Next: ${displayName} · Active`)
+    expect(within(strip).getByTestId('active-follow-up-workflow')).toHaveAttribute('title', `Next: ${displayName} · Active`)
     expect(within(strip).getByRole('button', { name: /debug/i })).toBeDisabled()
     expect(within(strip).getByRole('button', { name: /feature/i })).toBeDisabled()
     expect(within(strip).getByRole('button', { name: /development/i })).toBeDisabled()

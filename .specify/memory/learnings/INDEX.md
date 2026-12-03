@@ -1,5 +1,7 @@
 # Project Learning Index
 
+- Completed workflow header overlaps report/timeline buttons: [flex overflow and browser geometry checks](./learn-2026-12-02-completed-workflow-strip-layout.md). Bound long labels, wrap the inner controls, and verify actual rectangles with fonts/zoom and a narrowed chat pane; presence/click tests alone do not establish visual correctness.
+
 - Seven-stage runtime repair: [shell, wait, receipt, method identity, local browser and preview boundaries](./learn-2026-11-27-seven-stage-runtime-boundaries.md). Preserve literal eval programs, distinguish timeout from failure and PID from HTTP readiness, and keep declared local validation separate from public-web access.
 - Workflow answered but still suspended after an identical question is reissued: [question replay request binding defect](./learn-2026-11-26-question-replay-request-binding.md). Implemented persisted-answer replay and explicit decision rounds, with handler/Write regression coverage. Distinguish content identity, request IDs, accepted acknowledgements and executable state; historical mentor-session attribution remains unverified.
 - Public material checks, browser verification skips, Word images and old workflow snapshots: [shared capability and model-result boundaries](./learn-2026-11-26-public-material-capability.md). Keep declarations/runtime/prompts aligned; a skipped challenge is a completed user decision but not source evidence; image submission is not image understanding.
