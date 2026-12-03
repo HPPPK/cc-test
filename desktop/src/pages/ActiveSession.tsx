@@ -263,10 +263,10 @@ function CompletedWorkflowStrip({
   const hasActiveFollowUp = Boolean(activeRun && activeRun.status !== 'completed')
 
   return (
-    <div className="min-w-0 flex-1">
+    <div className="w-full min-w-0">
       <div
         data-testid="completed-workflow-strip"
-        className="flex min-w-0 items-center gap-2 text-[11px] text-[var(--color-text-tertiary)]"
+        className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-[var(--color-text-tertiary)]"
       >
         <span
           className="material-symbols-outlined shrink-0 text-[15px] text-[var(--color-success)]"
@@ -275,7 +275,7 @@ function CompletedWorkflowStrip({
         >
           check_circle
         </span>
-        <span className="shrink-0 font-semibold text-[var(--color-text-primary)]">
+        <span className="min-w-0 max-w-[16rem] flex-1 truncate font-semibold text-[var(--color-text-primary)]" title={humanizeWorkflowValue(workflow.templateId)}>
           {humanizeWorkflowValue(workflow.templateId)}
         </span>
         <span className="shrink-0 text-[var(--color-success)]">Completed</span>
@@ -285,13 +285,14 @@ function CompletedWorkflowStrip({
         {activeRun ? (
           <span
             data-testid="active-follow-up-workflow"
-            className="shrink-0 rounded-[6px] border border-[var(--color-border)]/70 bg-[var(--color-surface-container-lowest)] px-2 py-1 text-[11px] font-medium text-[var(--color-text-secondary)]"
+            title={`Next: ${humanizeWorkflowValue(activeRun.templateId)} · ${humanizeWorkflowValue(activeRun.status)}`}
+            className="min-w-0 max-w-[min(100%,20rem)] truncate rounded-[6px] border border-[var(--color-border)]/70 bg-[var(--color-surface-container-lowest)] px-2 py-1 text-[11px] font-medium text-[var(--color-text-secondary)]"
           >
             Next: {humanizeWorkflowValue(activeRun.templateId)} · {humanizeWorkflowValue(activeRun.status)}
           </span>
         ) : null}
         {reportState ? (
-          <span className="shrink-0 rounded-[6px] border border-[var(--color-border)]/70 bg-[var(--color-surface-container-lowest)] px-2 py-1 text-[11px] font-medium text-[var(--color-text-secondary)]">
+          <span title={reportState} className="min-w-0 max-w-full truncate rounded-[6px] border border-[var(--color-border)]/70 bg-[var(--color-surface-container-lowest)] px-2 py-1 text-[11px] font-medium text-[var(--color-text-secondary)]">
             {reportState}
           </span>
         ) : null}
@@ -307,7 +308,7 @@ function CompletedWorkflowStrip({
           </button>
         ) : null}
         {onStartFollowUp ? (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-1">
             <button
               type="button"
               disabled={followUpStarting || hasActiveFollowUp}
