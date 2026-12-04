@@ -5,6 +5,7 @@ import { isUiuxImageOnlySession, uiuxImageBrowserOverrides } from '../../service
 import { z } from 'zod/v4'
 import { getSessionId } from '../../bootstrap/state.js'
 import { isSearchResultsUrl, searchEngineForUrl } from '../../utils/searchEngineSurface.js'
+import { detectHumanVerificationKind } from './pageAccessAssessment.js'
 import { expertLocalRequest } from '../../services/tools/expertLocalTransport.js'
 import { buildTool, type ToolUseContext } from '../../Tool.js'
 import { abortPlaywrightBrowserSession, isPlaywrightNodeBridgeAvailable, runPlaywrightWithNodeBridge } from './nodeBridge.js'
@@ -423,8 +424,9 @@ export const PlaywrightTool = buildTool({
       || /EXPERT_HUMAN_VERIFICATION_(?:REQUIRED|PENDING):/.test(output.error ?? '')
     const explicitlySkippedVerification = !pendingVerification
       && /^EXPERT_HUMAN_VERIFICATION_RECORDED_AS_GAP:/.test(output.error ?? '')
+    const detectedVerification = output.accessLimited && Boolean(detectHumanVerificationKind(output.url, output.title, output.text))
     const currentHumanVerification = {
-      state: pendingVerification ? 'pending' : explicitlySkippedVerification ? 'skipped' : output.error ? 'unknown' : output.verificationHistory?.length && !output.accessLimited ? 'released' : 'none',
+      state: pendingVerification ? 'pending' : explicitlySkippedVerification ? 'skipped' : output.error ? 'unknown' : detectedVerification ? 'detected' : output.accessLimited ? 'access_limited' : output.verificationHistory?.length ? 'released' : 'none',
       requiresUserAction: pendingVerification,
     }
     // Persist the body already delivered to the researcher in the existing
@@ -448,6 +450,8 @@ export const PlaywrightTool = buildTool({
     const sections = [
       'Playwright result',
       'Current human verification: ' + currentHumanVerification.state + '; requiresUserAction=' + currentHumanVerification.requiresUserAction + '. This describes this call only; historical verification entries do not request another user action. Do not send actions:[] as a status check. Preserve extracted evidence before ending the research task.',
+      currentHumanVerification.state === 'detected'
+        ? 'A verification page was detected. No host verification handoff is active; requiresUserAction=false does not mean verification passed. This source is unread and unverified. Use another permitted public source or report the access gap; do not solve or bypass the challenge.' : undefined,
       explicitlySkippedVerification
         ? 'The user already explicitly skipped this verification gate in the dedicated Desktop handoff. The user decision is complete even though the website challenge remains unresolved. Do not ask the user to complete verification, skip, or pause this same gate again through AskUserQuestion or prose unless the user explicitly reopens it. Continue the current task using available material and record this source as access-limited and unverified. This is not evidence; do not claim the page or referenced product was verified. A genuinely new verification gate still requires its own handoff.' : undefined,
       'Final URL: ' + output.url,

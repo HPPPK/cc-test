@@ -1,5 +1,7 @@
 # Project Learning Index
 
+- Public lookup tries unavailable external search commands before the built-in browser: [Skill expansion and runtime capability reminders](./learn-2026-12-04-public-web-skill-routing.md). Instruction availability is not backend readiness. Keep ordinary detected challenges separate from an active host handoff, and inspect actual tool calls in live proof.
+
 - Completed workflow header overlaps report/timeline buttons: [flex overflow and browser geometry checks](./learn-2026-12-02-completed-workflow-strip-layout.md). Bound long labels, wrap the inner controls, and verify actual rectangles with fonts/zoom and a narrowed chat pane; presence/click tests alone do not establish visual correctness.
 
 - Seven-stage runtime repair: [shell, wait, receipt, method identity, local browser and preview boundaries](./learn-2026-11-27-seven-stage-runtime-boundaries.md). Preserve literal eval programs, distinguish timeout from failure and PID from HTTP readiness, and keep declared local validation separate from public-web access.

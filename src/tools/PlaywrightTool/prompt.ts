@@ -1,6 +1,8 @@
+import { PUBLIC_WEB_EVIDENCE_GUIDANCE, PUBLIC_WEB_ROUTING_GUIDANCE } from '../publicWebGuidance.js'
+
 export const PLAYWRIGHT_TOOL_NAME = 'Playwright'
 
-export const PLAYWRIGHT_DESCRIPTION = `
+export const PLAYWRIGHT_DESCRIPTION = PUBLIC_WEB_ROUTING_GUIDANCE + '\n\n' + PUBLIC_WEB_EVIDENCE_GUIDANCE + `
 - Uses the desktop app's managed Playwright Chromium to perform the exact public-web browser actions supplied in actions, in order
 - Ordinary calls without a host-managed presentation use a visible browser by default. Managed public research follows the host background presentation: visible=true keeps the browser available for same-page human verification; it does not foreground the window or steal focus. The supported surface includes navigation/history, tabs, form interaction, keyboard/mouse actions, selectors and waits, DOM inspection, scrolling, screenshots, and returned action traces. For any official Playwright API not represented by a named action, use one {"type":"script","script":"..."} action.
 - This tool is a generic browser operator, not a research, SEO, or source-ranking tool. Decide what to search, which links matter, and what evidence supports a conclusion in the active Skill or user instructions

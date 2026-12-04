@@ -56,6 +56,7 @@ import {
 } from '../utils/markdownConfigLoader.js'
 import { parseUserSpecifiedModel } from '../utils/model/model.js'
 import { executeShellCommandsInPrompt } from '../utils/promptShellExecution.js'
+import { PUBLIC_WEB_ROUTING_GUIDANCE } from '../tools/publicWebGuidance.js'
 import type { SettingSource } from '../utils/settings/constants.js'
 import { isSettingSourceEnabled } from '../utils/settings/constants.js'
 import { getManagedFilePath } from '../utils/settings/managedPath.js'
@@ -395,6 +396,9 @@ export function createSkillCommand({
         )
       }
 
+      if (toolUseContext.options.tools.some(tool => tool.name === 'Playwright')) {
+        finalContent += '\n\n# Runtime capability reminder\n' + PUBLIC_WEB_ROUTING_GUIDANCE
+      }
       return [{ type: 'text', text: finalContent }]
     },
   } satisfies Command
