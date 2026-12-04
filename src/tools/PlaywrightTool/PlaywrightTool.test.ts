@@ -351,7 +351,7 @@ test('empty recovery actions return an executable wait/extract example without a
 test('current verification ledger overrides old history and never turns an ordinary access restriction into a pending human task', () => {
   const base = { url: 'https://example.com/', title: '', text: '', links: [], durationMs: 1, steps: [], truncated: false, accessLimited: true }
   for (const [extra, expected] of [
-    [{}, { state: 'none', requiresUserAction: false }],
+    [{}, { state: 'access_limited', requiresUserAction: false }],
     [{ verificationHistory: [{ detail: 'EXPERT_HUMAN_VERIFICATION_PENDING: old' }], accessLimited: false }, { state: 'released', requiresUserAction: false }],
     [{ verificationHistory: [{ detail: 'old' }], error: 'EXPERT_HUMAN_VERIFICATION_HANDOFF_FAILED: timeout' }, { state: 'unknown', requiresUserAction: false }],
     [{ verificationHistory: [{ detail: 'old' }], sharedHumanVerificationBlocked: true }, { state: 'pending', requiresUserAction: true }],
@@ -361,6 +361,29 @@ test('current verification ledger overrides old history and never turns an ordin
     const encoded = String(mapped.content).match(/encoding="base64">([^<]+)/)![1]!
     expect(JSON.parse(Buffer.from(encoded, 'base64').toString()).currentHumanVerification).toEqual(expected)
   }
+})
+
+test('ordinary Google verification is detected without inventing a host handoff or reporting no challenge', () => {
+  const output = { url: 'https://www.google.com/sorry/index', title: 'Google security verification', text: 'Unusual traffic', links: [], durationMs: 1, steps: [], truncated: false, accessLimited: true }
+  const content = String(PlaywrightTool.mapToolResultToToolResultBlockParam(output, 'ordinary-challenge').content)
+  expect(content.slice(0, 1000)).toContain('Current human verification: detected; requiresUserAction=false')
+  expect(content.slice(0, 1000)).toContain('No host verification handoff is active')
+  expect(content.slice(0, 1000)).toContain('does not mean verification passed')
+  const ledger = JSON.parse(Buffer.from(content.match(/encoding="base64">([^<]+)/)![1]!, 'base64').toString())
+  expect(ledger.currentHumanVerification).toEqual({ state: 'detected', requiresUserAction: false })
+  expect(ledger.textExtracted).toBe(false)
+  const pending = String(PlaywrightTool.mapToolResultToToolResultBlockParam({ ...output, error: 'EXPERT_HUMAN_VERIFICATION_REQUIRED: current', verificationGateId: 'active' }, 'host-gate').content)
+  expect(pending).toContain('Current human verification: pending; requiresUserAction=true')
+  expect(pending).not.toContain('No host verification handoff is active')
+})
+
+test('public research guidance keeps discovery free and summaries separate from verified source text', async () => {
+  const prompt = await PlaywrightTool.prompt()
+  expect(prompt).toContain('does not require a search API Key')
+  expect(prompt).toContain('Search-result snippets are discovery leads, not verified source text')
+  expect(prompt).toContain('open the relevant result destination')
+  expect(prompt).toContain('cite the actual source URL')
+  expect(prompt).toContain('If only search snippets are readable, label the answer as a search-summary with unverified claims')
 })
 
 test('an explicit verification skip is a completed user decision before the audit ledger, while its source remains unread', () => {
