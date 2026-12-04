@@ -26,6 +26,7 @@ import {
 } from '../utils/model/model.js'
 import { getSkillToolCommands } from 'src/commands.js'
 import { SKILL_TOOL_NAME } from '../tools/SkillTool/constants.js'
+import { PUBLIC_WEB_ROUTING_GUIDANCE } from '../tools/publicWebGuidance.js'
 import { getOutputStyleConfig } from './outputStyles.js'
 import type {
   MCPServerConnection,
@@ -305,6 +306,7 @@ function getUsingYourToolsSection(enabledTools: Set<string>): string {
   const items = [
     `Do NOT use the ${BASH_TOOL_NAME} to run commands when a relevant dedicated tool is provided. Using dedicated tools allows the user to better understand and review your work. This is CRITICAL to assisting the user:`,
     providedToolSubitems,
+    enabledTools.has('Playwright') ? PUBLIC_WEB_ROUTING_GUIDANCE : null,
     taskToolName
       ? `Break down and manage your work with the ${taskToolName} tool. These tools are helpful for planning your work and helping the user track your progress. Mark each task as completed as soon as you are done with the task. Do not batch up multiple tasks before marking them as completed.`
       : null,
