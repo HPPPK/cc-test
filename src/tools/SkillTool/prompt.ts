@@ -172,7 +172,7 @@ export function formatCommandsWithinBudget(
 }
 
 export const getPrompt = memoize(async (_cwd: string): Promise<string> => {
-  return `Execute a skill within the main conversation
+  return PUBLIC_WEB_ROUTING_GUIDANCE + '\n\nFor other tasks, invoke a matching specialized Skill before executing its workflow.\n\n' + `Execute a skill within the main conversation
 
 When users ask you to perform tasks, check if any of the available skills match. Skills provide specialized capabilities and domain knowledge.
 
@@ -188,8 +188,6 @@ How to invoke:
 
 Important:
 - Available skills are listed in system-reminder messages in the conversation
-- ${PUBLIC_WEB_ROUTING_GUIDANCE}
-- For other tasks, invoke a matching specialized Skill before executing its workflow.
 - NEVER mention a skill without actually calling this tool
 - Do not invoke a skill that is already running
 - Do not use this tool for built-in CLI commands (like /help, /clear, etc.)
