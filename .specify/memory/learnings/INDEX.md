@@ -1,5 +1,7 @@
 # Project Learning Index
 
+- Clean Linux native check cannot find a freshly staged sidecar, or cleanup races Cargo: [check-only Tauri resource overlay and awaited cleanup](./learn-2026-12-06-native-check-resource-overlay.md).
+
 - Scope approval accepted but scheduler rejected a read-only Batch with new write scopes: [read-only approval and plan validation invariant](./learn-2026-12-06-readonly-scope-approval.md). Reject before approval and revalidate old pending confirmations; preserve the scheduler guard, avoid implicit mode changes, and use formal Stage 3 replanning for structural repair.
 
 - Long child generation mistaken for unchanged task progress: [actual stream deltas and compact repeated browser inputs](./learn-2026-12-06-agent-stream-progress.md). Distinguish unfinished parameter generation from browser execution; wire real progress through initial/resumed workers, preserve terminal fences and the existing wait guard, and never replace evidence with timer heartbeats or automatic retry.
