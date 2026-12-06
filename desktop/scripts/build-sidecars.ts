@@ -5,10 +5,12 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { copyBundledImageRuntime } from './bundled-image-runtime.js'
 import { getPlaywrightHostPlatform, hasManagedBrowserExecutable } from './managed-browser-runtime.js'
+import { resolveSidecarResourceRoot } from './sidecar-build-paths.js'
 
 const desktopRoot = path.resolve(import.meta.dir, '..')
 const repoRoot = path.resolve(desktopRoot, '..')
-const binariesDir = path.join(desktopRoot, 'src-tauri', 'binaries')
+const nativeResourceRoot = resolveSidecarResourceRoot(desktopRoot, process.env.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT)
+const binariesDir = path.join(nativeResourceRoot, 'binaries')
 
 const targetTriple =
   process.env.TAURI_ENV_TARGET_TRIPLE ||
@@ -58,7 +60,7 @@ await buildBundledExpertPacks()
 await checkBundledWorkflowPacks()
 await buildBundledGitRuntime()
 await buildBundledNodeRuntime()
-await copyBundledImageRuntime(repoRoot, path.join(desktopRoot, 'src-tauri'), targetTriple)
+await copyBundledImageRuntime(repoRoot, nativeResourceRoot, targetTriple)
 await buildBundledBrowserRuntime()
 await buildBundledPlaywrightRunner()
 await copyBundledWorkflowPacks()

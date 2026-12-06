@@ -14,6 +14,19 @@ afterEach(() => {
 })
 
 describe('workflowRuntimeStateBridge Agent task progress', () => {
+  test('retries an idempotent local state read once and still honors a real pause', async () => {
+    process.env.CC_JIANGXIA_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
+    process.env.CC_JIANGXIA_WORKFLOW_SESSION_ID = 'session-1'
+    let calls = 0
+    globalThis.fetch = (async (_input, init) => {
+      expect((init as RequestInit & { proxy?: string }).proxy).toBe('')
+      if (++calls === 1) throw new Error('transient local socket failure')
+      return Response.json({ state: { mode: 'workflow', status: 'paused', runStatus: 'paused' } })
+    }) as typeof fetch
+    const result = await resolveWorkflowRuntimeState({ mode: 'workflow', status: 'running' })
+    expect(calls).toBe(2)
+    expect(result).toMatchObject({ source: 'desktop', state: { status: 'paused' } })
+  })
   test.each([
     ['generic', recordWorkflowAgentTaskProgressThroughDesktop],
     ['development', recordDevelopmentBatchAgentProgressThroughDesktop],

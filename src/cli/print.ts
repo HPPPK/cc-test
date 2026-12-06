@@ -359,7 +359,7 @@ import { unassignTeammateTasks } from '../utils/tasks.js'
 import { getRunningTasks } from '../utils/task/framework.js'
 import { isBackgroundTask } from '../tasks/types.js'
 import { stopTask } from '../tasks/stopTask.js'
-import { drainSdkEvents } from '../utils/sdkEventQueue.js'
+import { drainSdkEvents, shouldEmitQueuedTaskTerminalSdk, subscribeSdkEvents } from '../utils/sdkEventQueue.js'
 import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
@@ -1039,6 +1039,10 @@ export function runHeadlessStreaming(
   let abortController: AbortController | undefined
   // Same queue sendRequest() enqueues to — one FIFO for everything.
   const output = structuredIO.outbound
+  const unsubscribeSdkEvents = subscribeSdkEvents(() => {
+    for (const event of drainSdkEvents()) output.enqueue(event)
+  })
+  registerCleanup(async () => { unsubscribeSdkEvents() })
 
   // Ctrl+C in -p mode: abort the in-flight query, then shut down gracefully.
   // gracefulShutdown persists session state and flushes analytics, with a
@@ -2134,7 +2138,7 @@ export function runHeadlessStreaming(
             // default to 'completed' and falsely close the task for SDK
             // consumers. Terminal bookends are now emitted directly via
             // emitTaskTerminatedSdk, so skipping statusless events is safe.
-            if (statusMatch) {
+            if (shouldEmitQueuedTaskTerminalSdk(command, Boolean(statusMatch))) {
               output.enqueue({
                 type: 'system',
                 messageKind: 'system_event',
@@ -2762,6 +2766,7 @@ export function runHeadlessStreaming(
         unsubscribeSkillChanges()
         unsubscribeAuthStatus?.()
         statusListeners.delete(rateLimitListener)
+        unsubscribeSdkEvents()
         output.done()
       }
     }
@@ -4243,6 +4248,7 @@ export function runHeadlessStreaming(
       unsubscribeSkillChanges()
       unsubscribeAuthStatus?.()
       statusListeners.delete(rateLimitListener)
+      unsubscribeSdkEvents()
       output.done()
     }
   })()

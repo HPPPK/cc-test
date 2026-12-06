@@ -975,7 +975,7 @@ function mergeRestoredNestedToolActivities(
  * Supplement a partially restored timeline without replacing live messages or
  * touching stream state. Tool identity is stable across socket and HTTP paths.
  */
-function mergeRestoredConversationMessages(messages: UIMessage[], restoredMessages: UIMessage[]): UIMessage[] {
+function mergeRestoredConversationMessages(messages: UIMessage[], restoredMessages: UIMessage[], requestedMessages: readonly UIMessage[]): UIMessage[] {
   const existingIds = new Set(messages.map(message => message.id))
   const toolKey = (message: UIMessage) => message.type === 'tool_use' || message.type === 'tool_result'
     ? `${message.type}:${message.toolUseId}:${message.parentToolUseId ?? ''}` : null
@@ -983,13 +983,21 @@ function mergeRestoredConversationMessages(messages: UIMessage[], restoredMessag
     message.type === 'user_text' || message.type === 'assistant_text' || message.type === 'thinking' || message.type === 'system'
   ) ? JSON.stringify([message.type, message.content, message.type === 'user_text' ? message.attachments : undefined]) : null
   const existingTools = new Set(messages.map(toolKey).filter(key => key !== null))
-  const historyEnd = restoredMessages.reduce((end, message) => Math.max(end, message.timestamp), -Infinity)
-  // UI and transcript text IDs differ. Match occurrences rather than a content
-  // Set, and never consume newer live turns against a stale HTTP snapshot.
+  // Transcript timestamps describe creation, UI timestamps completion. Match
+  // occurrences against the immutable request-start snapshot, including a live
+  // bubble that grows during the read, without consuming newer user turns.
+  const currentById = new Map(messages.map(message => [message.id, message]))
+  // Several persisted replies can share one live bubble. Consume their text
+  // from that bubble in order, including growth of a request-start message.
+  // A new message created during the request is not eligible for this match.
+  const assistantRemainders = requestedMessages.filter(message => message.type === 'assistant_text').map(message => {
+    const current = currentById.get(message.id)
+    return current?.type === 'assistant_text' ? current.content : message.content
+  })
   const textCounts = new Map<string, number>()
-  for (const message of messages) {
+  for (const message of requestedMessages) {
     const key = textKey(message)
-    if (key && message.timestamp <= historyEnd) textCounts.set(key, (textCounts.get(key) ?? 0) + 1)
+    if (key && message.type !== 'assistant_text') textCounts.set(key, (textCounts.get(key) ?? 0) + 1)
   }
   const missing: UIMessage[] = []
   for (const message of restoredMessages) {
@@ -999,6 +1007,13 @@ function mergeRestoredConversationMessages(messages: UIMessage[], restoredMessag
       if (!existingTools.has(tool)) missing.push(message)
       existingTools.add(tool)
     } else if (text) {
+      if (message.type === 'assistant_text') {
+        const covered = assistantRemainders.findIndex(content => content.startsWith(message.content))
+        if (covered >= 0) {
+          assistantRemainders[covered] = assistantRemainders[covered]!.slice(message.content.length)
+          continue
+        }
+      }
       const remaining = textCounts.get(text) ?? 0
       if (remaining > 0) textCounts.set(text, remaining - 1)
       else if (!existingIds.has(message.id)) missing.push(message)
@@ -1865,6 +1880,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
   },
 
   loadHistory: async (sessionId) => {
+    const requestedMessages = get().sessions[sessionId]?.messages ?? []
     try {
       const {
         uiMessages,
@@ -1888,7 +1904,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
             messages: mergeRestoredAnsweredAskUserQuestions(
               mergeRestoredNestedToolActivities(
                 mergeRestoredTerminalGoalEvents(
-                  mergeRestoredConversationMessages(mergeBackgroundTaskMessages(s.messages, restoredBackgroundTasks), uiMessages),
+                  mergeRestoredConversationMessages(mergeBackgroundTaskMessages(s.messages, restoredBackgroundTasks), uiMessages, requestedMessages),
                   uiMessages,
                 ),
                 uiMessages,
@@ -2391,17 +2407,15 @@ export const useChatStore = create<ChatStore>((set, get) => {
       case 'message_complete': {
         const session = get().sessions[sessionId]
         if (!session) break
-        const text = `${session.streamingText}${consumePendingDelta(sessionId)}`
-        let completionMessages = session.messages
-        if (text.trim()) {
-          completionMessages = appendAssistantTextMessage(session.messages, text, Date.now())
-          update(() => ({
-            messages: completionMessages,
-            streamingText: '',
-          }))
-        } else if (text !== session.streamingText) {
-          update(() => ({ streamingText: text }))
-        }
+        const afterDelta = appendLiveStreamText(sessionId, session, consumePendingDelta(sessionId), Date.now())
+        const settled = flushLiveStreamText(sessionId, afterDelta)
+        clearLiveTextClassifier(sessionId)
+        update(() => ({
+          messages: settled.streamingText.trim()
+            ? appendAssistantTextMessage(settled.messages, settled.streamingText, Date.now())
+            : settled.messages,
+          streamingText: '',
+        }))
         if (session.elapsedTimer) clearInterval(session.elapsedTimer)
         update(() => ({
           tokenUsage: msg.usage,

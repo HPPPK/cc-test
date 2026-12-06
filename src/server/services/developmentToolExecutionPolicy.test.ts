@@ -13,6 +13,11 @@ test('planning and execution explain the actual roles, read-only batches and Rev
     expect(prompt).toContain('Reviewer cannot run Bash')
     expect(prompt).toContain('including execution_mode=read-only')
     expect(prompt).toContain('WORKFLOW_TASK_WAIT_STALLED')
+    expect(prompt).toContain('desktop UI controls, not callable Agent tools')
+    expect(prompt).toContain('existing local-preview phase')
+    expect(prompt).toContain('Do not make host Start/Stop receipts an exit condition of a Stage 4 Batch')
+    expect(prompt).toContain('storage.seed')
+    expect(prompt).toContain('storage_fault')
   }
   expect(developmentExecutionCapabilityPrompt(state({ templateIdentity: { id: 'custom' } }))).toBe('')
 })

@@ -66,3 +66,23 @@ describe('pause route confirmation', () => {
     expect(reject).not.toHaveBeenCalled()
   })
 })
+
+describe('backward route confirmation', () => {
+  afterEach(cleanup)
+  it.each(['zh', 'en'] as const)('describes the route and blocker without claiming completion (%s)', locale => {
+    useSettingsStore.setState({ locale })
+    const confirm = vi.fn()
+    const workflow = { status: 'pending-confirmation', activePhaseId: 'delegate-implement', activePhaseIndex: 3,
+      phaseCount: 7, pendingConfirmation: false, pendingConfirmationId: 'route-1',
+      pendingTargetPhaseIndex: 2, pendingTargetPhaseLabel: '定方案',
+      pendingRoute: { routeId: 'route-1', intent: 'jump_to_phase', status: 'pending', phaseId: 'delegate-implement',
+        fromPhaseId: 'delegate-implement', targetPhaseId: 'delivery-plan', requiresConfirmation: true,
+        rationale: '浏览器验证尚未完成' },
+    } as WorkflowStatusPanelSummary
+    render(<WorkflowTransitionControls workflow={workflow} stateVersion={12} onConfirm={confirm} onReject={vi.fn()} onRetry={vi.fn()} />)
+    expect(screen.queryByText(/当前阶段已完成|this step is complete/i)).not.toBeInTheDocument()
+    expect(screen.getByText('浏览器验证尚未完成')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: locale === 'zh' ? /返回指定阶段/ : /Return to target stage/ }))
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ confirmationId: 'route-1', stateVersion: 12, action: 'confirm' }))
+  })
+})

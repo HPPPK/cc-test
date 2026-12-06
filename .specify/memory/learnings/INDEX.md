@@ -1,5 +1,9 @@
 # Project Learning Index
 
+- Scope approval accepted but scheduler rejected a read-only Batch with new write scopes: [read-only approval and plan validation invariant](./learn-2026-12-06-readonly-scope-approval.md). Reject before approval and revalidate old pending confirmations; preserve the scheduler guard, avoid implicit mode changes, and use formal Stage 3 replanning for structural repair.
+
+- Long child generation mistaken for unchanged task progress: [actual stream deltas and compact repeated browser inputs](./learn-2026-12-06-agent-stream-progress.md). Distinguish unfinished parameter generation from browser execution; wire real progress through initial/resumed workers, preserve terminal fences and the existing wait guard, and never replace evidence with timer heartbeats or automatic retry.
+
 - Public lookup tries unavailable external search commands before the built-in browser: [Skill expansion and runtime capability reminders](./learn-2026-12-04-public-web-skill-routing.md). Instruction availability is not backend readiness. Keep ordinary detected challenges separate from an active host handoff, and inspect actual tool calls in live proof.
 
 - Completed workflow header overlaps report/timeline buttons: [flex overflow and browser geometry checks](./learn-2026-12-02-completed-workflow-strip-layout.md). Bound long labels, wrap the inner controls, and verify actual rectangles with fonts/zoom and a narrowed chat pane; presence/click tests alone do not establish visual correctness.
@@ -594,3 +598,27 @@ The SuperSpec template used activePhaseId sp-implement, but workflow tool policy
 - Applies to: Expert link follow-through, persisted browser previews and report synthesis.
 - Trigger: relevant search result followed by unrelated topics, or a successful browser call taking several minutes.
 - [Observed causes, bounded reporting and guidance](./learn-2026-11-16-research-link-preview.md).
+
+### Local workflow browser and same-phase recovery
+
+- Applies to: local module validation, automatic rework receipts, Agent terminal restoration, native check resource isolation and streamed chat completion.
+- Trigger: file-entry CORS, reopened phase refusing accepted tasks, timeout-triggered rework while an Agent is running, completed/failed cards staying active, live-browser EACCES during verification, or CSU/B1 paragraphs repeating in the next turn.
+- [Root causes and regression anchors](./learn-2026-12-05-workflow-browser-rework.md).
+
+### Native controls in isolated workflow validation
+
+- Applies to: WorkflowBrowser select, confirmation dialogs, bounded DOM observations and synthetic new-tab navigation.
+- Trigger: an implemented product works but read-only QA cannot prove the required native controls.
+- [Evidence and regression boundaries](./learn-2026-12-06-browser-native-controls.md).
+
+### Retained SSE and desktop preview ownership
+
+- Applies to: translated provider streams, cancellation and workflow planning capability guidance.
+- Trigger: roughly 60-second socket close followed by SDK fallback, or a worker promised desktop-only preview controls.
+- [Root mechanisms and regression proof](./learn-2026-12-06-proxy-sse-lifetime.md).
+
+### Isolated storage acceptance scenarios
+
+- Applies to: WorkflowBrowser capacity fixtures, simulated storage failures and recovery evidence.
+- Trigger: a fresh30-action browser cannot seed100 entries or exercise write-failure recovery promised by a plan.
+- [Bounded setup and evidence contract](./learn-2026-12-06-isolated-storage-validation.md).

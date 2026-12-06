@@ -43,16 +43,18 @@ export function openaiResponsesStreamToAnthropic(
     messageStarted: false,
     messageStopped: false,
   }
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  let cancelled = false
 
   return new ReadableStream({
     async start(controller) {
-      const reader = upstream.getReader()
+      reader = upstream.getReader()
       let currentEvent = ''
 
       try {
         while (true) {
           const { done, value } = await reader.read()
-          if (done) break
+          if (done || cancelled) break
 
           buffer += decoder.decode(value, { stream: true })
           const lines = buffer.split('\n')
@@ -97,11 +99,12 @@ export function openaiResponsesStreamToAnthropic(
           }
         }
       } catch (err) {
-        controller.error(err)
+        if (!cancelled) controller.error(err)
         return // don't call close() after error()
-      }
-      controller.close()
+      } finally { reader.releaseLock() }
+      if (!cancelled) controller.close()
     },
+    async cancel(reason) { cancelled = true; await reader.cancel(reason) },
   })
 }
 

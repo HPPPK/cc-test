@@ -332,7 +332,7 @@ async function getSession(sessionId: string): Promise<Response> {
 async function getSessionMessages(sessionId: string): Promise<Response> {
   const [messages, taskNotifications] = await Promise.all([
     sessionService.getSessionMessages(sessionId),
-    sessionService.getSessionTaskNotifications(sessionId),
+    sessionService.getSessionTaskNotifications(sessionId, { includeConsumedResults: true }),
   ])
   return Response.json({ messages, taskNotifications })
 }

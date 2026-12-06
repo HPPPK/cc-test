@@ -6,6 +6,8 @@ import * as path from 'node:path'
 import { prepareScopeAmendment, applyScopeAmendment, validateScopeAmendmentFile, migrateWorkflowScopeApproval } from './workflowScopeAmendment.js'
 import type { WorkflowSessionState } from './workflowTypes.js'
 import { WorkflowRuntimeService } from './workflowRuntimeService.js'
+import { createHash } from 'node:crypto'
+import { developmentBatchPlanSignature, parseDevelopmentBatchPlanDocument } from './workflowDevelopmentBatchAgentPolicy.js'
 
 let root = ''
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'workflow-scope-amend-')) })
@@ -14,6 +16,63 @@ afterEach(async () => {
 })
 
 async function fixture() { return createScopeAmendmentFixture(root) }
+
+async function readOnlyFixture() {
+  const f = await fixture()
+  const block = /```json\s*([\s\S]*?)```/.exec(f.content)!
+  const plan = JSON.parse(block[1]!)
+  plan.tasks[3].execution_mode = 'read'
+  plan.tasks[3].write_scopes = []
+  const content = f.content.replace(block[1]!, JSON.stringify(plan, null, 2) + '\n')
+  f.state.workflowRuns![0]!.artifacts[0]!.content = content
+  for (const task of f.state.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots) {
+    if (task.batchId === 'B4') { task.executionMode = 'read'; task.writeScopes = [] }
+  }
+  await fs.writeFile(f.file, content)
+  return { ...f, content }
+}
+
+test('rejects a read-only scope request before offering an impossible approval', async () => {
+  const { state, file, content } = await readOnlyFixture()
+  const before = JSON.stringify(state)
+  expect(() => prepareScopeAmendment(state, { batchId: 'B4', addWriteScopes: ['config/settings.py'] })).toThrow('read-only')
+  const service = new WorkflowRuntimeService(async () => [], async () => state.templateSnapshot!)
+  await expect(service.requestWorkflowRoute({ state, requestedAt: '2026-12-06T06:34:00Z', transitionId: 'read-scope',
+    request: { phaseId: 'delegate-implement', intent: 'rework_current_phase', rationale: 'Repair an integration finding', evidence: [],
+      scopeAmendment: { batchId: 'B4', addWriteScopes: ['config/settings.py'] } },
+  })).rejects.toThrow('read-only')
+  expect(JSON.stringify(state)).toBe(before)
+  expect(await fs.readFile(file, 'utf8')).toBe(content)
+})
+
+test('a previously stored read-only approval cannot widen scope when confirmed', async () => {
+  const { state, file, content } = await readOnlyFixture()
+  const before = JSON.stringify(state)
+  const oldApproval = { schemaVersion: 1 as const, batchId: 'B4', addWriteScopes: ['config/settings.py'], runId: 'run-1',
+    phaseId: 'delegate-implement', workspaceRoot: root, basePlanContentHash: createHash('sha256').update(content).digest('hex'),
+    basePlanSignature: developmentBatchPlanSignature(parseDevelopmentBatchPlanDocument(content).plan!) }
+  expect(() => applyScopeAmendment(state, oldApproval, '2026-12-06T06:35:00Z')).toThrow('read-only')
+  expect(JSON.stringify(state)).toBe(before)
+  expect(await fs.readFile(file, 'utf8')).toBe(content)
+  state.pendingRoute = { routeId: 'old-read-approval', phaseId: 'delegate-implement', fromPhaseId: 'delegate-implement',
+    targetPhaseId: 'delegate-implement', intent: 'rework_current_phase', status: 'pending', rationale: 'Old approval', evidence: [],
+    createdAt: '2026-12-05T00:00:00Z', requiresConfirmation: true, approvedTargetPhaseId: 'delegate-implement', scopeAmendment: oldApproval }
+  expect(migrateWorkflowScopeApproval(state)).toBe(state) // Same persisted format, no silent rewrite.
+  const pending = JSON.stringify(state)
+  const service = new WorkflowRuntimeService(async () => [], async () => state.templateSnapshot!)
+  await expect(service.applyTransition({ state, requestedAt: '2026-12-06T06:35:00Z', request: {
+    phaseId: 'delegate-implement', action: 'confirm', confirmationId: 'old-read-approval', transitionId: 'old-read-confirm', expectedStateVersion: state.stateVersion,
+  } })).rejects.toThrow('read-only')
+  expect(JSON.stringify(state)).toBe(pending)
+  expect(await fs.readFile(file, 'utf8')).toBe(content)
+})
+
+test('accepted plan validation rejects read/write contradictions at the same boundary as scheduling', () => {
+  const raw = JSON.stringify({ tasks: [{ id: 'B1', depends_on: [], write_scopes: ['styles.css'], resource_claims: [], execution_mode: 'read' }] })
+  const result = parseDevelopmentBatchPlanDocument(raw)
+  expect(result.plan).toBeNull()
+  expect(result.issues.join(' ')).toContain('read')
+})
 
 test('approves an exact file and updates one JSON block while preserving accepted upstream receipts', async () => {
   const { state, content, file } = await fixture()

@@ -1,4 +1,4 @@
-export type AgentRunRuntimeEventType = 'tool_started' | 'tool_completed' | 'tool_failed' | 'skill_invoked' | 'artifact_recorded'
+export type AgentRunRuntimeEventType = 'tool_started' | 'tool_completed' | 'tool_failed' | 'skill_invoked' | 'artifact_recorded' | 'status_changed'
 export type AgentRunRuntimeStatus = 'running' | 'waiting_user' | 'blocked' | 'failed' | 'completed'
 export type AgentRunRuntimeArtifactKind = 'image' | 'screenshot' | 'report' | 'html' | 'file' | 'other'
 

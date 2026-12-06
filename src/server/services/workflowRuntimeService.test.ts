@@ -1863,6 +1863,83 @@ describe('WorkflowRuntimeService', () => {
     expect(prompt.content).toContain('override earlier conversation')
   }, 60_000)
 
+  test.each(['blocked', 'unable'] as const)('keeps an in-flight worker and accepted prerequisites intact when the Leader reports %s after a wait timeout', async status => {
+    const service = await makeService()
+    const template = makeTemplate({ phases: [{ ...makeTemplate().phases[0], id: 'delegate-implement', label: 'Stage 4', transitionAuthority: 'user-confirmation' }] })
+    const state = makeState({ templateSnapshot: template, activePhaseId: 'delegate-implement',
+      workflowStatus: 'running', status: 'running', runStatus: 'active',
+      phases: [{ id: 'delegate-implement', index: 0, status: 'running', artifactPointers: [] }] })
+    state.templateIdentity = { ...state.templateIdentity, id: DEVELOPMENT_WORKFLOW_TEMPLATE_ID }
+    state.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots = [
+      { taskId: 'development-batch:B1:reviewer', batchId: 'B1', workflowRole: 'reviewer', sessionId: state.sessionId,
+        phaseId: 'delegate-implement', status: 'succeeded', agentId: 'accepted-reviewer', stateVersion: state.stateVersion, updatedAt: NOW },
+      { taskId: 'development-batch:B4:coder', batchId: 'B4', workflowRole: 'coder', sessionId: state.sessionId,
+        phaseId: 'delegate-implement', status: 'running', agentId: 'still-running-coder', agentRunId: 'still-running-coder', stateVersion: state.stateVersion, updatedAt: NOW },
+    ]
+    const before = structuredClone(state)
+    await expect(service.submitPhaseCompletion({ state, requestedAt: NOW,
+      submission: completionSubmission({ phaseId: 'delegate-implement', stateVersion: state.stateVersion,
+        status, rationale: 'TaskOutput timed out; its task is still running.' }) })).rejects.toMatchObject({ code: 'WORKFLOW_TASKS_STILL_RUNNING' })
+    expect(state).toEqual(before)
+    const paused = await service.applyTransition({ state, requestedAt: NOW,
+      request: { phaseId: 'delegate-implement', action: 'pause', expectedStateVersion: state.stateVersion } })
+    expect(paused.state.runStatus).toBe('paused')
+    expect(paused.state.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots).toEqual(before.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots)
+  })
+
+  test('rejects a legacy blocked-phase recovery route while its original worker is still running', async () => {
+    const service = await makeService()
+    const template = makeTemplate({ phases: [{ ...makeTemplate().phases[0], id: 'delegate-implement', label: 'Stage 4', transitionAuthority: 'user-confirmation' }] })
+    const state = makeState({ templateSnapshot: template, activePhaseId: 'delegate-implement',
+      workflowStatus: 'running', status: 'running', runStatus: 'active',
+      phases: [{ id: 'delegate-implement', index: 0, status: 'running', artifactPointers: [] }] })
+    state.templateIdentity = { ...state.templateIdentity, id: DEVELOPMENT_WORKFLOW_TEMPLATE_ID }
+    const blocked = await service.submitPhaseCompletion({ state, requestedAt: NOW,
+      submission: completionSubmission({ phaseId: 'delegate-implement', stateVersion: state.stateVersion,
+        status: 'blocked', rationale: 'Legacy premature timeout report.' }) })
+    blocked.state.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots = [{
+      taskId: 'development-batch:B4:coder', batchId: 'B4', workflowRole: 'coder', sessionId: state.sessionId,
+      phaseId: 'delegate-implement', status: 'running', agentId: 'still-running-coder', stateVersion: blocked.state.stateVersion, updatedAt: NOW,
+    }]
+    const before = structuredClone(blocked.state)
+    await expect(service.requestWorkflowRoute({ state: blocked.state, requestedAt: NOW,
+      request: { phaseId: 'delegate-implement', stateVersion: blocked.state.stateVersion,
+        intent: 'rework_current_phase', rationale: 'Retry while TaskOutput is still waiting.', evidence: [] } })).rejects.toMatchObject({ code: 'WORKFLOW_TASKS_STILL_RUNNING' })
+    expect(blocked.state).toEqual(before)
+  })
+
+  test.each([false, true])('automatic same-phase rework invalidates authoritative task receipts, failed batch=%s', async failedBatch => {
+    const service = await makeService()
+    const template = makeTemplate({ phases: [{ ...makeTemplate().phases[0], id: 'delegate-implement', label: 'Stage 4', transitionAuthority: 'user-confirmation' }] })
+    const state = makeState({ templateSnapshot: template, activePhaseId: 'delegate-implement',
+      workflowStatus: 'running', status: 'running', runStatus: 'active',
+      phases: [{ id: 'delegate-implement', index: 0, status: 'running', artifactPointers: [] }] })
+    state.templateIdentity = { ...state.templateIdentity, id: DEVELOPMENT_WORKFLOW_TEMPLATE_ID }
+    const snapshots = ['B1', 'B2'].flatMap((batchId, index) => (['coder', 'reviewer'] as const).map(role => ({
+      taskId: `development-batch:${batchId}:${role}`, sessionId: state.sessionId, phaseId: 'delegate-implement',
+      batchId, workflowRole: role, stateVersion: state.stateVersion, updatedAt: NOW,
+      status: failedBatch && index === 1 && role === 'reviewer' ? 'needs_fix' as const : 'succeeded' as const,
+      ...(role === 'reviewer' ? { reviewStatus: failedBatch && index === 1 ? 'needs-fix' as const : 'pass' as const } : {}),
+      dependsOn: role === 'reviewer' ? [`development-batch:${batchId}:coder`] : index ? ['development-batch:B1:reviewer'] : [],
+      agentId: `${batchId}-${role}`, agentRunId: `${batchId}-${role}`, completedAt: NOW,
+    })))
+    state.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots = snapshots
+    const blocked = await service.submitPhaseCompletion({ state, requestedAt: NOW,
+      submission: completionSubmission({ phaseId: 'delegate-implement', stateVersion: state.stateVersion,
+        status: 'blocked', rationale: 'A newly reproduced local edit/delete defect needs repair.' }) })
+    const result = await service.requestWorkflowRoute({ state: blocked.state, requestedAt: NOW,
+      request: { phaseId: 'delegate-implement', stateVersion: blocked.state.stateVersion,
+        intent: 'rework_current_phase', rationale: 'Reopen implementation for the reproduced defect.', evidence: [] } })
+    expect(result.requiresConfirmation).toBe(false)
+    const tasks = result.state.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots
+    if (failedBatch) expect(tasks.slice(0, 2)).toEqual(snapshots.slice(0, 2))
+    else expect(tasks[0]).toMatchObject({ status: 'pending' })
+    expect(tasks[2]).toMatchObject({ status: failedBatch ? 'pending' : 'waiting_dependency' })
+    expect(tasks.slice(failedBatch ? 2 : 0).every(task => !task.agentId && !task.completedAt)).toBe(true)
+    expect(result.state.runStatus).toBe('active')
+    expect(result.state.blockedReason).toBeUndefined()
+  })
+
   test('preserves accepted prerequisite batches when same-phase rework repairs a failed batch', async () => {
     const service = await makeService()
     const basePhase = makeTemplate().phases[0]

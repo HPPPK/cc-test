@@ -101,6 +101,22 @@ test('dispatches Reviewer only after the current Coder has an accepted successfu
   expect(content.includes('B1: Coder unfinished')).toBe(false)
 })
 
+test('makes a cleared ledger explicit after re-planning instead of trusting narrative completion', async () => {
+  const content = await prompt([])
+  expect(content).toContain('No current Batch receipts')
+  expect(content).toContain('root Batch Coder')
+  expect(content).toContain('preserve existing files')
+})
+
+test('lists pending roots and missing upstream reviews before downstream dispatch', async () => {
+  const content = await prompt([
+    receipt('coder', 'pending'), receipt('reviewer', 'waiting_dependency'),
+    receipt('coder', 'waiting_dependency', { batchId: 'B2', taskId: 'development-batch:B2:coder', dependsOn: ['B1::reviewer'] }),
+  ])
+  expect(content).toContain('B1: Coder pending; dispatch this Coder')
+  expect(content).toContain('B2: Coder waiting; finish prerequisites B1::reviewer')
+})
+
 test('preserves a real runtime wait and existing approval boundaries', async () => {
   const content = await prompt([receipt('coder', 'blocked')], canonical, 'waiting_for_user')
   expect(content.includes('Execution remains waiting_for_user')).toBe(true)

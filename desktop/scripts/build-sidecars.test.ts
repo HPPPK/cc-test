@@ -23,6 +23,12 @@ function extractExternalModules(source: string) {
 }
 
 describe('build-sidecars Windows x64 target mapping', () => {
+  it('routes images and all other sidecar resources through the same isolated root', () => {
+    const source = readBuildScript()
+    expect(source).toContain('resolveSidecarResourceRoot(desktopRoot, process.env.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT)')
+    expect(source).toContain("const binariesDir = path.join(nativeResourceRoot, 'binaries')")
+    expect(source).toContain('copyBundledImageRuntime(repoRoot, nativeResourceRoot, targetTriple)')
+  })
   it('keeps the Windows x64 Bun runtime target explicit', () => {
     expect(extractWindowsX64BunTarget(readBuildScript())).toBe('bun-windows-x64')
   })

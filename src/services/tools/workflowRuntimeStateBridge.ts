@@ -4,6 +4,7 @@ import type { WorkflowAgentTaskProgressInput } from '../../server/services/workf
 import { getJiangxiaEnvValue } from '../../utils/appIdentity.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
+import { expertLocalRequest } from './expertLocalTransport.js'
 
 export type DesktopWorkflowContext = {
   serverUrl: string
@@ -50,12 +51,16 @@ export async function resolveWorkflowRuntimeState(
   }
 
   const timeoutMs = options.timeoutMs ?? 10_000
-  const deadline = AbortSignal.timeout(timeoutMs)
+  // Read-only preflight uses the same bounded, direct loopback transport as
+  // other Desktop controls. A lost socket must not turn an accepted answer
+  // into a failed tool; never fall back to stale local permissions.
+  const deadline = AbortSignal.timeout(timeoutMs * 2)
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
   try {
-    const response = await fetch(
+    const response = await expertLocalRequest(
       `${desktop.serverUrl}/api/sessions/${encodeURIComponent(desktop.sessionId)}/workflow`,
       { signal },
+      { timeoutMs },
     )
     if (!response.ok) {
       return {
@@ -76,7 +81,7 @@ export async function resolveWorkflowRuntimeState(
     return { source: 'desktop', state }
   } catch (error) {
     if (deadline.aborted) {
-      return { source: 'desktop-unavailable', reason: `Desktop workflow state request exceeded its ${timeoutMs}ms timeout.` }
+      return { source: 'desktop-unavailable', reason: `Desktop workflow state request exceeded its ${timeoutMs * 2}ms bounded retry timeout.` }
     }
     const reason = `Unable to refresh the current Desktop workflow state: ${errorMessage(error)}`
     logForDebugging(reason)

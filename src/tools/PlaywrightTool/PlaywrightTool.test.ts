@@ -5,6 +5,16 @@ import { describe, expect, test } from 'bun:test'
 import { PlaywrightTool, resolveExpertCdpConnection, resolveExpertManagedPlaywrightPresentation, resolvePlaywrightContextKey, resolvePlaywrightSessionKey, shouldPreserveExpertHumanVerificationPage } from './PlaywrightTool.js'
 
 describe('PlaywrightTool', () => {
+  test('reasserts ordinary acquisition and response scope after a blocked page or loaded reference', () => {
+    const mapped = PlaywrightTool.mapToolResultToToolResultBlockParam({ url: 'https://example.org/', title: 'Verify', text: 'challenge',
+      durationMs: 1, truncated: false, accessLimited: true, links: [], steps: [],
+    } as never, 'blocked-routing')
+    const text = String(mapped.content)
+    expect(text).toContain('An access-limited website is not a browser runtime failure')
+    expect(text).toContain('Do not run optional mcporter or agent-reach search commands')
+    expect(text).toContain('identity, distinctive features, practical relevance')
+    expect(text.lastIndexOf('<system-reminder>')).toBeGreaterThan(text.indexOf('Rendered visible text:'))
+  })
   test('keeps real result links and page identity ahead of a large audit ledger, without inventing destinations', () => {
     const resultUrl = 'https://www.google.com.hk/goto?url=opaque-real-token'
     const mapped = PlaywrightTool.mapToolResultToToolResultBlockParam({

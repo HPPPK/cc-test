@@ -84,6 +84,7 @@ export function prepareScopeAmendment(state: WorkflowSessionState, request: Work
   const plan = authoritativeDevelopmentBatchPlan(state)
   const batch = plan?.find(item => item.id === request.batchId)
   if (!plan || !batch || !tasks.some(task => task.batchId === batch.id && task.workflowRole === 'coder')) reject('The requested Batch is not in the accepted implementation plan.')
+  if (batch.executionMode !== 'write') reject(`Batch ${batch.id} is read-only; adding write scopes cannot change its execution mode. No approval or scope change was created. For a code defect found by read-only validation, request an explicit return to delivery-plan (Stage 3) to plan the authorized write repair and revalidation. Do not repeat this scope request.`)
   const added = [...new Set(request.addWriteScopes)]
   for (const file of added) {
     if (typeof file !== 'string') reject('Scope amendment paths must be strings.')

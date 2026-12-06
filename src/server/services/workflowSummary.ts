@@ -57,7 +57,9 @@ export function workflowSummaryFromState(state: WorkflowSessionState): WorkflowS
     label: 'Workflow state',
   }
   const summary = workflowSummaryFromMetadata(stateToWorkflowMetadata(state, pointer))
-  const blocked = summary.pendingConfirmation ? undefined : activeBlockedSubmissionSummary(state)
+  const blocked = summary.pendingConfirmation || (state.runStatus && state.runStatus !== 'blocked')
+    ? undefined
+    : activeBlockedSubmissionSummary(state)
   return { ...summary, ...blocked }
 }
 

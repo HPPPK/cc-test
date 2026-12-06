@@ -1,5 +1,6 @@
 import { describe, expect, it, spyOn } from 'bun:test'
 import path from 'node:path'
+import { existsSync } from 'node:fs'
 import { needsWindowsAsciiBunProxy, resolveAsciiBunTempDir, runNativeCheck } from './check-native.ts'
 
 describe('native check Bun launcher', () => {
@@ -36,10 +37,36 @@ describe('native check build isolation', () => {
     expect(env).toEqual({ PATH: 'fixture-path' })
   })
 
+  it('builds browser, image and sidecar resources outside the live desktop binaries directory', async () => {
+    const liveNativeRoot = path.resolve(import.meta.dir, '../desktop/src-tauri')
+    const env = { CC_JIANGXIA_SIDECAR_RESOURCE_ROOT: liveNativeRoot }
+    const environments = await commandEnvironments('win32', env)
+    for (const actual of environments) {
+      expect(actual.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT).toBeDefined()
+      expect(actual.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT).not.toBe(liveNativeRoot)
+      expect(actual.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT).toStartWith(path.resolve(import.meta.dir, '../artifacts/native-checks/resources') + path.sep)
+    }
+    expect(env.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT).toBe(liveNativeRoot)
+  })
+
   it('preserves explicitly configured Cargo targets', async () => {
     for (const actual of await commandEnvironments('win32', { CARGO_TARGET_DIR: 'custom-target' })) {
       expect(actual.CARGO_TARGET_DIR).toBe('custom-target')
     }
+  })
+
+  it('cleans isolated resources and stops before Cargo when sidecar compilation fails', async () => {
+    let resourceRoot = ''
+    const spawn = spyOn(Bun, 'spawn').mockImplementation((_command, options) => {
+      resourceRoot = (options as { env: NodeJS.ProcessEnv }).env.CC_JIANGXIA_SIDECAR_RESOURCE_ROOT!
+      expect(existsSync(resourceRoot)).toBe(true)
+      return { exited: Promise.resolve(18) } as ReturnType<typeof Bun.spawn>
+    })
+    try {
+      expect(await runNativeCheck({ platform: 'win32', bunExecutable: 'C:\\tools\\bun.exe', env: {} })).toBe(18)
+      expect(spawn).toHaveBeenCalledTimes(1)
+      expect(existsSync(resourceRoot)).toBe(false)
+    } finally { spawn.mockRestore() }
   })
 
   it('keeps the normal Cargo default on other platforms', async () => {

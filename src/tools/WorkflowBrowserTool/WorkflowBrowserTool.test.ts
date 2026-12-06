@@ -18,9 +18,22 @@ test('local browser provider input rejects scripts, URLs as actions and unbounde
   expect(WorkflowBrowserTool.inputSchema.safeParse({ actions: Array.from({ length: 31 }, () => ({ type: 'reload' })) }).success).toBe(false)
 })
 
+test('advertises compact repeated boundary text without changing literal fill semantics', async () => {
+  expect(await WorkflowBrowserTool.prompt()).toContain('repeatCount')
+  expect(WorkflowBrowserTool.inputSchema.parse({ actions: [{ type: 'fill', selector: '#title', value: '😀', repeatCount: 61 }] }).actions[0])
+    .toEqual({ type: 'fill', selector: '#title', value: '😀', repeatCount: 61 })
+})
+
+test('advertises bounded native controls and marks synthetic navigation as non-research evidence', async () => {
+  const prompt = await WorkflowBrowserTool.prompt()
+  for (const field of ['select', 'dialogResponse', 'inspectSelectors', 'observeNewTab', 'contentNotFetched']) expect(prompt).toContain(field)
+  expect(prompt).toContain('not source content')
+  for (const field of ['storage.seed', 'json-array', 'itemJson', 'containerJson', '{{index}}', 'storage_fault', 'hashScope']) expect(prompt).toContain(field)
+})
+
 test('uses the declared active workspace and returns actual renderer observations', async () => {
   const result = { status: 'observed', entry: '/isolated/index.html', viewport: { width: 390, height: 844 }, body: 'Observed book', steps: [],
-    screenshotPath: '/isolated/.workflow/validation/page.png', pageErrors: [], blockedResources: [], evidenceBoundary: 'isolated local evidence',
+    screenshotPath: '/isolated/.workflow/validation/page.png', pageErrors: [], consoleErrors: [], resourceErrors: [], blockedResources: [], evidenceBoundary: 'isolated local evidence',
     layout: { viewportWidth: 390, documentWidth: 390, bodyWidth: 390, horizontalOverflow: false }, clockTime: '2026-11-27T16:00:01.000Z' }
   const run = spyOn(bridge, 'runWorkflowBrowserWithNode').mockResolvedValue(result)
   const workflow = { mode: 'workflow', workflowStatus: 'running', runStatus: 'active', workspaceRoot: '/isolated',
@@ -34,6 +47,14 @@ test('uses the declared active workspace and returns actual renderer observation
     expect(WorkflowBrowserTool.mapToolResultToToolResultBlockParam(result, 'tool-1').content).toContain('Observed book')
     expect((await WorkflowBrowserTool.checkPermissions!(input)).behavior).toBe('allow')
   } finally { run.mockRestore() }
+})
+
+test('describes the isolated module-capable entry and all failure observations', async () => {
+  const prompt = await WorkflowBrowserTool.prompt()
+  expect(prompt).toContain('intercepted isolated HTTP origin')
+  expect(prompt).toContain('without a listening server')
+  for (const field of ['consoleErrors', 'resourceErrors', 'blockedResources']) expect(prompt).toContain(field)
+  expect(prompt).toContain('No script/evaluate action, public or private network')
 })
 
 test('uses the current worker worktree and refuses Reviewer or stale worker authority', async () => {

@@ -427,6 +427,22 @@ describe('workflow summary runtime provenance and blocked evidence', () => {
     expect(Reflect.get(summary, 'blockedArtifact')).not.toHaveProperty('submission')
   })
 
+  test.each(['active', 'waiting_for_user', 'paused', 'stopped'] as const)('keeps historical blockers out of the current %s summary', runStatus => {
+    const state = makeState({ pendingConfirmation: null, status: 'running', workflowStatus: 'running', runStatus })
+    state.phases[0]!.artifactPointers = [blockedArtifact('blocked', 'resolved-historical-blocker')]
+    const summary = workflowSummaryFromState(state)
+    expect(summary).not.toHaveProperty('blockedReason')
+    expect(summary).not.toHaveProperty('blockedStatus')
+    expect(summary).not.toHaveProperty('blockedArtifact')
+    expect(state.phases[0]!.artifactPointers).toHaveLength(1)
+  })
+
+  test('keeps legacy blocked evidence readable when run status was not persisted', () => {
+    const state = makeState({ pendingConfirmation: null, runStatus: undefined })
+    state.phases[0]!.artifactPointers = [blockedArtifact('blocked')]
+    expect(workflowSummaryFromState(state)).toMatchObject({ blockedStatus: 'blocked' })
+  })
+
   test('uses only the latest blocked artifact from the active phase', () => {
     const state = makeState({ pendingConfirmation: null, runStatus: 'blocked' })
     state.phases[0]!.artifactPointers = [blockedArtifact('blocked', 'old'), blockedArtifact('unable', 'latest')]

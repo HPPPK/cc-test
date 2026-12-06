@@ -209,6 +209,36 @@ function makeSession(overrides: Partial<PerSessionState> = {}): PerSessionState 
   }
 }
 
+describe('message completion text classification', () => {
+  it.each(['CSU 是英文缩写。', 'B1 正在创建项目。'])('settles deferred paragraphs at completion without leaking into the next turn: %s', tail => {
+    vi.useFakeTimers()
+    const id = `completed-deferred-${tail}`
+    useChatStore.setState({ sessions: { [id]: makeSession() } })
+    const receive = useChatStore.getState().handleServerMessage
+    try {
+      receive(id, { type: 'content_start', blockType: 'text' })
+      receive(id, { type: 'content_delta', text: `第一轮介绍。\n\n${tail}` })
+      vi.advanceTimersByTime(100)
+      receive(id, { type: 'message_complete', usage: { input_tokens: 1, output_tokens: 1 } })
+      const original = useChatStore.getState().sessions[id]!.messages
+        .filter(m => m.type === 'assistant_text').map(m => m.content).join('')
+      expect(original).toContain(tail)
+      receive(id, { type: 'content_start', blockType: 'text' })
+      receive(id, { type: 'content_delta', text: '第二轮答案。' })
+      vi.advanceTimersByTime(100)
+      receive(id, { type: 'message_complete', usage: { input_tokens: 1, output_tokens: 1 } })
+      const all = useChatStore.getState().sessions[id]!.messages
+        .filter(m => m.type === 'assistant_text').map(m => m.content).join('')
+      expect(all.split(tail)).toHaveLength(2)
+      expect(all).toContain('第二轮答案。')
+      expect(useChatStore.getState().sessions[id]!.streamingText).toBe('')
+    } finally {
+      receive(id, { type: 'status', state: 'idle' })
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('runtime-driven elapsed clock', () => {
   it('starts on automatic continuation, keeps one clock through active frames, and resets only on a new turn', () => {
     vi.useFakeTimers()
@@ -513,6 +543,58 @@ describe('chatStore history mapping', () => {
     expect(session.messages.some(m => m.id === 'new-live-user')).toBe(true)
     expect(session.messages.some(m => m.id === 'live-answer')).toBe(true)
     expect(session).toMatchObject({ chatState: 'streaming', streamingText: '实时输出', activeToolName: 'Bash', activeToolUseId: 'live-tool', pendingPermission: permission })
+  })
+
+  it('does not duplicate a completed live reply whose completion timestamp is later than transcript creation', async () => {
+    const stamp = Date.parse('2026-04-06T00:00:00Z')
+    const response = { messages: [{ id: 'persisted-reply', type: 'assistant' as const,
+      timestamp: new Date(stamp).toISOString(), content: [{ type: 'text', text: '已读取 Word，等待阶段确认。' }] }] }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [
+      { id: 'live-reply', type: 'assistant_text', content: '已读取 Word，等待阶段确认。', timestamp: stamp + 5000 },
+    ] }) } })
+    vi.mocked(sessionsApi.getMessages).mockResolvedValue(response)
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.messages.filter(m => m.type === 'assistant_text')).toHaveLength(1)
+  })
+
+  it('matches the request-start text snapshot when live text grows while history is in flight', async () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [
+      { id: 'live-growing', type: 'assistant_text', content: '第一阶段完成。', timestamp: 10 },
+    ] }) } })
+    let resolve!: (value: Awaited<ReturnType<typeof sessionsApi.getMessages>>) => void
+    vi.mocked(sessionsApi.getMessages).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const loading = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    useChatStore.setState(state => ({ sessions: { ...state.sessions, [TEST_SESSION_ID]: {
+      ...state.sessions[TEST_SESSION_ID]!, messages: [{ id: 'live-growing', type: 'assistant_text', content: '第一阶段完成。第二阶段开始。', timestamp: 10 }],
+    } } }))
+    resolve({ messages: [{ id: 'persisted-first', type: 'assistant', timestamp: new Date(1).toISOString(), content: [{ type: 'text', text: '第一阶段完成。' }] }] })
+    await loading
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.messages.filter(m => m.type === 'assistant_text')).toHaveLength(1)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]!.messages[0]).toMatchObject({ content: '第一阶段完成。第二阶段开始。' })
+  })
+
+  it.each([false, true])('reconciles separately persisted replies already coalesced in a live bubble, growth during read=%s', async grows => {
+    const first = '阶段已重新开启。'
+    const second = '现在核验第一批，不重写功能。'
+    const response = { messages: [first, second].map((text, index) => ({ id: `split-${index}`, type: 'assistant' as const,
+      timestamp: new Date(index + 1).toISOString(), content: [{ type: 'text', text }] })) }
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ messages: [
+      { id: 'live-coalesced', type: 'assistant_text', content: grows ? first : first + second, timestamp: 100 },
+    ] }) } })
+    let resolve!: (value: typeof response) => void
+    vi.mocked(sessionsApi.getMessages).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const loading = useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    if (grows) useChatStore.setState(state => ({ sessions: { ...state.sessions, [TEST_SESSION_ID]: {
+      ...state.sessions[TEST_SESSION_ID]!, messages: [{ id: 'live-coalesced', type: 'assistant_text', content: first + second, timestamp: 100 }],
+    } } }))
+    resolve(response)
+    await loading
+    vi.mocked(sessionsApi.getMessages).mockResolvedValue(response)
+    await useChatStore.getState().loadHistory(TEST_SESSION_ID)
+    const texts = useChatStore.getState().sessions[TEST_SESSION_ID]!.messages.filter(m => m.type === 'assistant_text')
+    expect(texts).toHaveLength(1)
+    expect(texts[0]).toMatchObject({ id: 'live-coalesced', content: first + second })
   })
 
   it('replaces a live unanswered AskUserQuestion card with its persisted answered pair after history reload', async () => {

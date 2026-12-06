@@ -49,6 +49,12 @@ function contextFor(): ToolUseContext {
 }
 
 describe('RequestWorkflowRouteTool', () => {
+  test('scope approval guidance never promises to convert a read-only batch to writing', async () => {
+    const tool = await loadTool()
+    const prompt = await tool.prompt(toolPromptFixture())
+    expect(prompt).toContain('read-only')
+    expect(prompt).toContain('delivery-plan')
+  })
   test('exposes only a current-phase exact scope amendment request, not client-authored approval bindings', async () => {
     const tool = await loadTool()
     const input = { intent: 'rework_current_phase', rationale: 'Register roster app', evidence: [],

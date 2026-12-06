@@ -18,6 +18,7 @@ import { openaiChatStreamToAnthropic } from './streaming/openaiChatStreamToAnthr
 import { openaiResponsesStreamToAnthropic } from './streaming/openaiResponsesStreamToAnthropic.js'
 import type { AnthropicRequest } from './transform/types.js'
 import { ToolSchemaContractError } from './transform/toolSchemaContract.js'
+import { withAnthropicSseTransport } from './streaming/anthropicSseTransport.js'
 
 const providerService = new ProviderService()
 const UPSTREAM_REQUEST_TIMEOUT_MS = 300_000
@@ -264,7 +265,7 @@ async function handleOpenaiChat(
     }
     const upstreamBody = withStreamIdleTimeout(upstream.body, UPSTREAM_REQUEST_TIMEOUT_MS)
     const anthropicStream = openaiChatStreamToAnthropic(upstreamBody, body.model)
-    return new Response(anthropicStream, {
+    return new Response(withAnthropicSseTransport(anthropicStream), {
       status: 200,
       headers: {
         'Content-Type': 'text/event-stream',
@@ -332,7 +333,7 @@ async function handleOpenaiResponses(
     }
     const upstreamBody = withStreamIdleTimeout(upstream.body, UPSTREAM_REQUEST_TIMEOUT_MS)
     const anthropicStream = openaiResponsesStreamToAnthropic(upstreamBody, body.model)
-    return new Response(anthropicStream, {
+    return new Response(withAnthropicSseTransport(anthropicStream), {
       status: 200,
       headers: {
         'Content-Type': 'text/event-stream',

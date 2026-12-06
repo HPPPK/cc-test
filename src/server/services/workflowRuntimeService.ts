@@ -278,6 +278,12 @@ function developmentBatchNextActions(state: WorkflowSessionState, tasks: Workflo
     if (coder?.status === 'succeeded' && reviewer?.status !== 'succeeded') {
       return [`${batchId}: Coder ready; dispatch Reviewer with the accepted Coder result and command evidence. Correct a failed review receipt without repeating Coder work unless the review identifies real required fixes.`]
     }
+    if (coder?.status === 'pending' || coder?.status === 'waiting_dependency') {
+      const missing = (coder.dependsOn ?? []).filter(id => !tasks.some(task =>
+        (task.taskId === id || `${task.batchId}::${task.workflowRole}` === id) && task.status === 'succeeded'))
+      return [missing.length ? `${batchId}: Coder waiting; finish prerequisites ${missing.join(', ')} before dispatch. Do not probe downstream roles to discover recovery order.`
+        : `${batchId}: Coder pending; dispatch this Coder before its Reviewer. Reuse existing files and rerun only checks needed for a current receipt.`]
+    }
     return []
   })
   return [
@@ -286,6 +292,7 @@ function developmentBatchNextActions(state: WorkflowSessionState, tasks: Workflo
     state.pendingConfirmation || state.pendingRoute?.status === 'pending' || state.runStatus && state.runStatus !== 'active'
       ? `Execution remains ${state.runStatus ?? 'pending-confirmation'}; resolve the existing pending decision or recorded blocker through its current controls before dispatch. This guidance does not resume execution or authorize an action.` : '',
     'Do not request approvals already recorded. Ask through existing permission controls only for a concrete action not covered by the accepted authorization.',
+    !tasks.length ? 'No current Batch receipts. A confirmed return to Stage 3 invalidates downstream receipts; prior narrative pass is historical. Follow the newly accepted DAG from a root Batch Coder, then its Reviewer; preserve existing files and revalidate them without rewriting completed functionality. Never dispatch a downstream Batch or Reviewer based only on old reports.' : '',
     ...directives.slice(0, 6),
     directives.length > 6 ? 'Additional Batch guidance omitted; inspect current task receipts before dispatching those batches.' : '',
   ].filter(Boolean).join('\n')
@@ -880,6 +887,18 @@ function completionTransitionAuthority(state: WorkflowSessionState, phaseId: str
   return authority === 'auto' ? 'auto' : 'user-confirmation'
 }
 
+function assertNoRunningDevelopmentBatchAgents(state: WorkflowSessionState, phaseId: string): void {
+  if (!isDevelopmentImplementationPhase(state)) return
+  const running = state.runtimeContract?.phaseStates[phaseId]?.taskSnapshots.filter(task =>
+    isDevelopmentBatchTaskSnapshot(task) && task.status === 'running' && (task.agentId || task.agentRunId)) ?? []
+  if (!running.length) return
+  throw workflowError('WORKFLOW_TASKS_STILL_RUNNING', [
+    `The current phase still has running Agent tasks: ${running.map(task => task.taskId).join(', ')}.`,
+    'A TaskOutput timeout is not a failed task. Wait for the same Agent with TaskOutput; do not submit the phase as blocked/unable or request rework while that attempt is running.',
+    'If an attempt truly must be cancelled, stop that exact task first and wait for its terminal receipt before retrying the phase. Preserve accepted prerequisite receipts.',
+  ].join('\n'))
+}
+
 function validateCompletionSubmission(
   state: WorkflowSessionState,
   submission: CompletionSubmission,
@@ -902,6 +921,7 @@ function validateCompletionSubmission(
   }
   assertFreshStateVersion(state, submission.stateVersion)
   const phase = assertActivePhase(state, submission.phaseId)
+  if (!isReadyCompletionStatus(submission.status)) assertNoRunningDevelopmentBatchAgents(state, phase.id)
   if (isReadyCompletionStatus(submission.status) && isDevelopmentImplementationPhase(state)) {
     const phaseState = state.runtimeContract?.phaseStates[phase.id]
     const reasons = phaseState ? developmentBatchAgentBlockerReasons(state, phaseState) : [
@@ -1856,6 +1876,9 @@ export class WorkflowRuntimeService {
     if (!phaseId) throw workflowError('WORKFLOW_PHASE_MISMATCH', 'Workflow has no active phase to route from.')
     const current = assertActivePhase(state, phaseId)
     isRouteAllowedForCurrentPhase(state, template, input.request.intent)
+    if (input.request.intent === 'rework_current_phase' || input.request.intent === 'jump_to_phase') {
+      assertNoRunningDevelopmentBatchAgents(state, current.id)
+    }
 
     if (input.request.intent === 'route_to_workflow') {
       if (!input.request.targetWorkflowId?.trim()) {
@@ -1999,6 +2022,9 @@ export class WorkflowRuntimeService {
     targetPhaseId: string | null,
   ): RequestWorkflowRouteResult {
     if (input.request.intent === 'rework_current_phase') {
+      // Automatic recovery must invalidate the same receipts as a confirmed
+      // rework, otherwise dispatch still sees the old successful task attempt.
+      invalidateManagedWorkflowFromPhase(state, current.id, input.requestedAt, true)
       current.status = 'running'
       current.completedAt = undefined
       delete current.blockedReason

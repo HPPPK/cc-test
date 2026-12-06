@@ -248,7 +248,7 @@ async function initializeAgentMcpServers(
   }
 }
 
-type QueryMessage =
+export type QueryMessage =
   | StreamEvent
   | RequestStartEvent
   | Message
@@ -689,7 +689,7 @@ export async function* runAgent({
    * stream_event deltas that runAgent otherwise drops. Use to detect liveness
    * during long single-block streams (e.g. thinking) where no assistant
    * message is yielded for >60s. */
-  onQueryProgress?: () => void
+  onQueryProgress?: (message: QueryMessage) => void
 }): AsyncGenerator<Message, void> {
   // Track subagent usage for feature discovery
 
@@ -1333,7 +1333,7 @@ export async function* runAgent({
       querySource,
       maxTurns: maxTurns ?? agentDefinition.maxTurns,
     })) {
-      onQueryProgress?.()
+      onQueryProgress?.(message)
       // Forward subagent API request starts to parent's metrics display
       // so TTFT/OTPS update during subagent execution.
       if (

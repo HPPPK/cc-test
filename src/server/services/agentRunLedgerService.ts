@@ -161,7 +161,11 @@ export class AgentRunLedgerService {
           .filter((candidate, index, all) => all.findIndex((other) => other.path === candidate.path && other.kind === candidate.kind) === index)
           .slice(-MAX_ARTIFACTS)
       }
-      ledger.status = status ?? ledger.status
+      // Late tool/activity delivery is evidence, not a new lifecycle attempt.
+      // Only an explicit lifecycle transition can reopen a terminal run.
+      if (!['completed', 'failed'].includes(ledger.status) || input.eventType === 'status_changed') {
+        ledger.status = status ?? ledger.status
+      }
       ledger.updatedAt = now
       await this.writeStoredRun(filePath, ledger)
       return this.publicLedger(ledger)

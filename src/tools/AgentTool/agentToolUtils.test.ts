@@ -1199,6 +1199,7 @@ describe('runAsyncAgentLifecycle', () => {
     }
     let validationCalls = 0
     const receipts: string[] = []
+    const terminalEvents: Array<{ eventType: string; status?: string }> = []
     const report = scenario === 'markdown-ready' ? '已完成实际修改和检查。\n- **readyForReview=true**' : scenario === 'terminal-json-blocked'
       ? '已完成 B1 范围内的最小实现，但安装与测试检查均未完成。\n{"readyForReview":false,"blocker":"npm install 命令被 UI 拒绝；安装与测试检查均未完成。"}'
       : 'Scoped work is saved.\n`readyForReview: false`，HTTP check remains unverified.'
@@ -1220,7 +1221,14 @@ describe('runAsyncAgentLifecycle', () => {
         return scenario === 'recovered-api' ? null : { status: 'blocked', reason: 'The promised HTTP check remains unverified.' }
       },
       beforeTerminal: async result => { receipts.push(result.status) },
+      recordRunEvent: async event => {
+        terminalEvents.push(event)
+        if (scenario === 'recovered-api') throw new Error('diagnostic transport unavailable')
+        return true
+      },
     })
+    expect(terminalEvents).toEqual([expect.objectContaining({ eventType: 'status_changed', status: 'running' }), expect.objectContaining({ eventType: 'status_changed',
+      status: scenario === 'api-error' ? 'failed' : ['blocked', 'terminal-json-blocked'].includes(scenario) ? 'blocked' : 'completed' })])
     if (scenario === 'api-error') {
       expect(outcome).toEqual({ status: 'failed', reason: 'Path contains null bytes' })
       expect(validationCalls).toBe(0)

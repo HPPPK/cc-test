@@ -2178,6 +2178,7 @@ async function applyWorkflowTransitionMessage(
     for (const notification of result.notifications) {
       sendMessage(ws, workflowNotificationForDesktop(notification) as ServerMessage)
     }
+    if (workflowResumeInstruction) sessionStopRequested.delete(sessionId)
     // A normal phase transition keeps the same workflow leader process alive.
     // The next turn contains only the newly active phase contract; tool execution
     // refreshes persisted Desktop state immediately before each real tool call.
@@ -2999,6 +3000,7 @@ function cleanupStreamState(sessionId: string) {
 
 function cleanupSessionRuntimeState(sessionId: string) {
   workflowPhaseHandoffs.delete(sessionId)
+  sessionStopRequested.delete(sessionId)
   runningBackgroundTasks.delete(sessionId)
   cleanupStreamState(sessionId)
   sessionSlashCommands.delete(sessionId)
@@ -5361,7 +5363,12 @@ async function ensureCliSessionStartedInTransition(
 export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessage[] {
   const kind = resolveMessageKind(cliMsg)
   if (kind === 'internal_notification' && ['user', 'assistant', 'stream_event'].includes(cliMsg.type)) return []
-  return translateCliMessageInternal(cliMsg, sessionId).map(message => ({
+  // Interrupt acknowledgement can race with queued worker progress. Keep the
+  // stopped turn fenced until handleUserMessage accepts a new explicit turn.
+  const stopped = sessionStopRequested.has(sessionId)
+  if (stopped && ['assistant', 'stream_event', 'control_request'].includes(cliMsg.type)) return []
+  return translateCliMessageInternal(cliMsg, sessionId).filter(message => !stopped
+    || ['message_complete', 'system_notification', 'tool_result'].includes(message.type)).map(message => ({
     ...message,
     ...messageKindMetadata(cliMsg),
     messageKind: ['tool_result', 'tool_use_complete'].includes(message.type) ? 'tool_exchange' : cliMsg.type === 'stream_event' && !cliMsg.messageKind ? resolveMessageKind(message) : kind,
@@ -5648,7 +5655,6 @@ function translateCliMessageInternal(cliMsg: any, sessionId: string): ServerMess
         // If the user requested stop, this "error" is just the interrupt
         // result 鈥?don't show it as an error in the chat UI.
         if (sessionStopRequested.has(sessionId)) {
-          sessionStopRequested.delete(sessionId)
           return [{ type: 'message_complete', usage }]
         }
 
@@ -5672,8 +5678,7 @@ function translateCliMessageInternal(cliMsg: any, sessionId: string): ServerMess
         ]
       }
 
-      // Clear stop flag on successful completion too
-      sessionStopRequested.delete(sessionId)
+      // A late result must not reopen an explicitly interrupted generation.
       streamState.lastApiError = undefined
       return [{ type: 'message_complete', usage }]
     }
@@ -7668,6 +7673,7 @@ export function __resetWebSocketHandlerStateForTests(): void {
   for (const outbox of clientOutboxes.values()) outbox.dispose()
   clientOutboxes.clear()
   runningBackgroundTasks.clear()
+  sessionStopRequested.clear()
   sessionCleanupTimers.clear()
   prewarmIdleTimers.clear()
   clearWorkflowSessionTransitionCoordinatorForTests()

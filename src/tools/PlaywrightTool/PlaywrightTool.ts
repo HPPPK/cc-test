@@ -1,4 +1,5 @@
 import { publicWebPermissionAllowed } from '../../server/services/publicWebCapability.js'
+import { PUBLIC_WEB_RESULT_GUIDANCE } from '../publicWebGuidance.js'
 import type { BrowserDiagnostics } from './browserDiagnostics.js'
 import { basename, join } from 'node:path'
 import { isUiuxImageOnlySession, uiuxImageBrowserOverrides } from '../../services/tools/uiuxImageWorkflowRuntime.js'
@@ -471,6 +472,7 @@ export const PlaywrightTool = buildTool({
       output.text ? 'Rendered visible text:\n' + output.text : undefined,
       output.links.length > candidateLinks.length ? 'Additional rendered links: ' + (output.links.length - candidateLinks.length) + ' (not included in the candidate summary).' : undefined,
       output.links.length > 0 ? 'Rendered links:\n' + output.links.map((link, index) => (index + 1) + '. ' + link.text + ': ' + link.url).join('\n') : 'Rendered links: none',
+      '<system-reminder>' + PUBLIC_WEB_RESULT_GUIDANCE + '</system-reminder>',
     ].filter((section): section is string => Boolean(section))
     return { tool_use_id: toolUseID, type: 'tool_result', content: sections.join('\n\n') }
   },

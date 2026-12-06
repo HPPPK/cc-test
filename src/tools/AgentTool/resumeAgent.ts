@@ -320,19 +320,26 @@ export async function resumeAgentBackground({
     resumedWorktreePath ? runWithCwdOverride(resumedWorktreePath, fn) : fn()
 
   let reviewOutcome: DevelopmentReviewerOutcome | undefined
+  let developmentReceiptStarted = false
   const recordProgress = async (status: 'running' | 'succeeded' | 'failed' | 'blocked', reason?: string) => {
     if (!managed) return
     const common = { phaseId: managed.state.activePhaseId!, role: managed.role, batchId: managed.plan.taskId, plan: managed.plan.tasks,
       toolUseId: toolUseContext.toolUseId, recordedAt: new Date().toISOString(), reason }
     if (isDevelopmentImplementationPhase(managed.state)) {
+      // A resumed attempt must acquire its own receipt before writing a terminal.
+      if (status !== 'running' && !developmentReceiptStarted) return
       const progress = { ...common, status, agentId, reviewerOutcome: reviewOutcome }
-      if (await recordDevelopmentBatchAgentProgressThroughDesktop(progress)) return
+      if (await recordDevelopmentBatchAgentProgressThroughDesktop(progress)) {
+        if (status === 'running') developmentReceiptStarted = true
+        return
+      }
       let error: unknown
       rootSetAppState(prev => {
         try { return { ...prev, workflow: recordDevelopmentBatchAgentProgress((prev as { workflow?: unknown }).workflow as WorkflowSessionState, progress) } }
         catch (caught) { error = caught; return prev }
       })
       if (error) throw error
+      if (status === 'running') developmentReceiptStarted = true
     } else {
       const progress = { ...common, status: reviewOutcome?.reviewStatus === 'needs-fix' ? 'needs_fix' as const : status,
         agentRunId: agentId, reviewStatus: reviewOutcome?.reviewStatus, requiredFixes: reviewOutcome?.requiredFixes }
@@ -356,7 +363,7 @@ export async function resumeAgentBackground({
       runAsyncAgentLifecycle({
         taskId: agentBackgroundTask.agentId,
         abortController: agentBackgroundTask.abortController!,
-        makeStream: onCacheSafeParams =>
+        makeStream: (onCacheSafeParams, onQueryProgress) =>
           runAgent({
             ...runAgentParams,
             override: {
@@ -365,6 +372,7 @@ export async function resumeAgentBackground({
               abortController: agentBackgroundTask.abortController!,
             },
             onCacheSafeParams,
+            onQueryProgress,
           }),
         metadata,
         description: uiDescription,

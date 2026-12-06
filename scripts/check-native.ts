@@ -1,4 +1,4 @@
-import { copyFile, mkdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 export function needsWindowsAsciiBunProxy(platform: NodeJS.Platform, bunExecutable: string): boolean {
@@ -34,6 +34,9 @@ export async function runNativeCheck({
   const nativeRoot = path.join(desktopRoot, 'src-tauri')
   const inheritedPath = env.PATH ?? env.Path ?? ''
   let temporaryBunDir: string | null = null
+  const resourceParent = path.resolve(desktopRoot, '../artifacts/native-checks/resources')
+  await mkdir(resourceParent, { recursive: true })
+  const resourceRoot = await mkdtemp(path.join(resourceParent, `${process.pid}-`))
   let launcher = bunExecutable
 
   try {
@@ -48,6 +51,9 @@ export async function runNativeCheck({
     const commandEnv: Record<string, string | undefined> = {
       ...env,
       PATH: `${path.dirname(launcher)}${path.delimiter}${inheritedPath}`,
+      // Cargo isolation alone does not protect browser/image/Git resources.
+      // Verification must never rebuild the directory used by a live app.
+      CC_JIANGXIA_SIDECAR_RESOURCE_ROOT: resourceRoot,
       // A running Windows app locks its sidecar in src-tauri/target. Keep
       // verification output separate so checks never replace that executable.
       ...(platform === 'win32' && !env.CARGO_TARGET_DIR
@@ -58,6 +64,8 @@ export async function runNativeCheck({
     if (sidecarExit !== 0) return sidecarExit
     return runCommand(['cargo', 'check'], nativeRoot, commandEnv)
   } finally {
+    if (path.dirname(path.resolve(resourceRoot)) !== resourceParent) throw new Error('Invalid native check resource cleanup path')
+    await rm(resourceRoot, { recursive: true, force: true })
     if (temporaryBunDir) await rm(temporaryBunDir, { recursive: true, force: true })
   }
 }
