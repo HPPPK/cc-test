@@ -1,7 +1,7 @@
 name: PR Triage
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions:
@@ -190,45 +190,6 @@ jobs:
               riskNotes.push('No special risk notes from changed paths.')
             }
 
-            for (const [name, color] of Object.entries(managedLabels)) {
-              try {
-                await github.rest.issues.createLabel({
-                  owner,
-                  repo,
-                  name,
-                  color,
-                })
-              } catch (error) {
-                if (error.status !== 422) throw error
-              }
-            }
-
-            const desiredLabels = [...areas]
-            if (desiredLabels.length > 0) {
-              await github.rest.issues.addLabels({
-                owner,
-                repo,
-                issue_number,
-                labels: desiredLabels,
-              })
-            }
-
-            for (const label of Object.keys(managedLabels)) {
-              if (label === 'allow-cli-core-change' || label === 'allow-missing-tests' || label === 'allow-coverage-baseline-change') continue
-              if (!areas.has(label) && currentLabels.has(label)) {
-                try {
-                  await github.rest.issues.removeLabel({
-                    owner,
-                    repo,
-                    issue_number,
-                    name: label,
-                  })
-                } catch (error) {
-                  if (error.status !== 404) throw error
-                }
-              }
-            }
-
             const marker = '<!-- pr-quality-triage -->'
             const areaText = [...areas].filter((label) => label.startsWith('area:')).sort().join(', ') || 'none'
             const approvalText = cliCoreFiles.length > 0 && !currentLabels.has('allow-cli-core-change')
@@ -280,6 +241,52 @@ jobs:
               '',
               '@dosubot review this PR for changed-area risk, missing tests, docs impact, desktop startup risk, and CLI core impact.',
             ].join('\n')
+
+            // Fork tokens are read-only; report the same policy without privileged writes.
+            const sameRepository = context.payload.pull_request.head?.repo?.full_name === `${owner}/${repo}`
+            if (!sameRepository) {
+              await core.summary.addHeading('PR quality triage (read-only)').addRaw(body).write()
+              return
+            }
+
+            for (const [name, color] of Object.entries(managedLabels)) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name,
+                  color,
+                })
+              } catch (error) {
+                if (error.status !== 422) throw error
+              }
+            }
+
+            const desiredLabels = [...areas]
+            if (desiredLabels.length > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number,
+                labels: desiredLabels,
+              })
+            }
+
+            for (const label of Object.keys(managedLabels)) {
+              if (label === 'allow-cli-core-change' || label === 'allow-missing-tests' || label === 'allow-coverage-baseline-change') continue
+              if (!areas.has(label) && currentLabels.has(label)) {
+                try {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number,
+                    name: label,
+                  })
+                } catch (error) {
+                  if (error.status !== 404) throw error
+                }
+              }
+            }
 
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner,

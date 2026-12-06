@@ -1,0 +1,33 @@
+# Local workflow validation, recovery receipts and completed text
+
+Observed in the canonical v38 development workflow and ordinary chat on 2026-12-05. These are new reproductions, not a confirmed attribution of earlier mentor reports.
+
+- Built HTML with ES modules cannot be validated reliably through file URLs. The isolated validator now fulfills workspace assets on a synthetic HTTP origin, without opening a listening server or allowing external network requests. Keep realpath, hidden-path, method and origin checks. Read page, console and resource errors; opening a page alone is not acceptance.
+- Automatic same-phase recovery must invalidate task receipts through the same function as confirmed rework. Merely changing the phase to running leaves succeeded Coder receipts and causes repeated dispatch rejection. Failed-batch recovery retains accepted prerequisites; whole-phase rework with no failed task receipt invalidates all phase receipts and requires revalidation, while preserving files/history.
+- Historical blocked submissions remain audit records after recovery. They must not be projected as the active blocker when persisted runStatus says active, waiting, paused or stopped. Preserve the legacy missing-runStatus reader and genuine blocked evidence.
+- The live text classifier can defer paragraphs beginning with ASCII, including CSU and B1. message_complete must settle its pending text and clear the classifier just like idle; otherwise history refresh restores the full answer but a deferred tail leaks into the next turn. Test completion without a preceding idle frame.
+- For restored history, UI completion timestamps and persisted message creation timestamps differ. Reconcile against messages present when the history request started, preserving new equal-text turns that arrive during the request.
+- Start App has a separate managed static server. Live Stage 6 found that it served .mjs as application/octet-stream, while the isolated validator already handled modules. Both now use workflowPreviewContentType; the regression drives actual module imports, CSS and a click in Chromium against the managed HTTP server. Test both preview paths rather than equating isolated validation with real preview success.
+- One live assistant bubble can grow/coalesce while HTTP history is in flight. Persisted text can be split differently. Consume covered assistant text in order from the current version of request-start message IDs, while retaining occurrence counts for user turns. Exact whole-string matching alone re-adds already displayed paragraphs. A screenshot showed two occurrences where the authoritative transcript had one.
+- Generic asynchronous agents need lifecycle start/terminal ledger events even outside managed Stage 4 roles. Tool events alone leave old agents marked running. Lifecycle receipt IDs must be unique per invocation so a resumed agent can publish another start/end, and late tool events cannot reopen a completed/failed run. Diagnostic write failure must not turn successful work into failure.
+- A consumed TaskOutput can replace the separate XML completion notification. The messages API may opt in to restore terminal display from a correlated Agent launch and trusted TaskOutput wrapper; ignore nested output XML, unknown task IDs and running polls. Keep this display restoration off for existing runtime/Expert notification consumers. Old transcripts remain read-only.
+
+Follow-up reproductions on 2026-12-06:
+
+- A TaskOutput timeout leaves the worker running. In the live B4 case the Leader submitted blocked at 15:33:10Z and automatic rework reset receipts at 15:33:14Z; only afterward did the worker's terminal handling fail. Preserve strict receipt identity and reject blocked/unable submissions and rework/jump routes while an identified development Batch Agent is running. Explicit pause/stop remain separate controls. Do not diagnose this chronology backwards from the order of updated UI cards.
+- CARGO_TARGET_DIR isolation does not isolate the sidecar resource build. Native verification formerly removed the live managed browser directory and failed with EACCES. Stage all browser/image/Git/Node/pack/skill/sidecar resources under a per-check root; keep normal App/release output paths unchanged. Check source and live-runtime hashes, and avoid overlapping ordinary resource rebuilds with live acceptance.
+- A worker can fail after the last TaskOutput was still running, so there may be no terminal tool result in its parent transcript. UI-only restoration can use a correlated launch and a newer explicit lifecycle or typed workflow terminal receipt. Generic model completion/tool failure is insufficient. Respect newer running polls, resumed runs, unknown timestamps and malformed ledgers; use bounded reads and never rewrite transcripts/ledgers to repair display.
+
+Regression anchors: chatStore.test.ts, workflowRuntimeService.test.ts, workflowSummary.test.ts, workflowBrowserValidation.test.ts, workflowStaticPreview.test.ts, agentToolUtils.test.ts and sessionService.taskNotifications.test.ts. Live evidence is under artifacts/workflow-repair-20261205; initial independent file/HTTP comparison is under artifacts/acceptance-20261205. All seven phases reached completed at 2026-12-05T13:43:36Z, with recorded repair/recompile interruptions and one manual stop/continue after an upstream reset; do not present it as a single uninterrupted pass. Actual Start App preview passed 16 independent Chromium checks after the MIME repair. Final full gates were still pending when this lesson was updated.
+
+
+## 后续实测：停止边界与独立终态推送
+
+- 调度层在执行回调前拒绝一个开发流程Agent时，本地任务可以失败并通知父模型，但尚不存在可结算的持久化running回执。初始派发和恢复旧Agent都要在running成功保存后才允许写终态；否则依赖拒绝会追加或遮蔽为RECEIPT_MISMATCH。此标记只属于本次内存执行，不写JSON格式；已登记后真实失败必须继续保存。回归覆盖首次派发、恢复、permit拒绝、running保存失败、真实执行失败、本地/desktop回执路径及扩展/Debug旧语义。
+
+- 后台完成后的正式总结可能已出现在实时 content_delta 和 JSONL 中，却在历史同步后消失。检查 entriesToMessages 的旧 task-notification 抑制范围：明确标记 assistant_response/tool_exchange 的公开消息必须保留，不能以默认推断豁免所有旧记录。旧格式内部确认仍隐藏；回归同时检查真实 messages API 与原始 JSONL 字节不变。
+- Tauri dev 默认文件监听会因资源目录通知（即使文件内容哈希未变）重新编译并重启后端，固定端口的验收前端随之断线。长流程验收使用受支持的 --no-watch，记录真实后端端口和源文件哈希。不可把这种开发环境重启直接归因于模型流式协议或线上产品。
+
+- 停止后迟到的 SDK task_progress/assistant 流仍会重开运行态，导致下一条用户消息停在前端队列。停止标记应持续到新的明确用户轮次，不能由旧 result 清除；保留任务终态和工具结果，屏蔽旧轮次重新激活聊天。已补停止→迟到进度→结束回执→再次迟到进度回归，以及新用户轮次可继续的 WebSocket 集成回归。
+- Agent 终态已落盘不等于桌面及时收到了结束通知。原通知在父模型消费 XML 时才发送；仅提前 enqueueSdkEvent 也仍需父 ask yield 才 drain。修复必须同时覆盖生产者立即发终态、headless 输出独立推送、原模型通知保留、队列只读内存标记去重与消费者注销。标记不写入历史或共享 settings；旧生产者继续按原方式发通知。
+- 最终冻结轮仍出现多次工具返回后模型无新输出；不能凭同时间段的 ECONNRESET、辅助404、过大文件读取错误断言统一根因。保留原始时间线，区分已证实的生命周期缺陷和未证实的模型等待。

@@ -56,6 +56,24 @@ async function delay(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+test('both protocol converters cancel their upstream reader when the consumer leaves', async () => {
+  for (const convert of [openaiChatStreamToAnthropic, openaiResponsesStreamToAnthropic]) {
+    let source: ReadableStreamDefaultController<Uint8Array> | undefined
+    let cancelled = false
+    const upstream = new ReadableStream<Uint8Array>({
+      start(controller) { source = controller },
+      cancel(reason) { cancelled = reason === 'consumer stopped' },
+    })
+    const reader = convert(withStreamIdleTimeout(upstream, 60_000), 'fixture').getReader()
+    const pending = reader.cancel('consumer stopped')
+    await delay(10)
+    const cancelledBeforeSourceFinished = cancelled
+    if (!cancelled) source!.close()
+    await pending.catch(() => {})
+    expect(cancelledBeforeSourceFinished).toBe(true)
+  }
+})
+
 // ─── OpenAI Chat Completions SSE → Anthropic SSE ───────────────
 
 describe('withStreamIdleTimeout', () => {

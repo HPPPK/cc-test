@@ -106,16 +106,18 @@ export function openaiChatStreamToAnthropic(
   const decoder = new TextDecoder()
   let buffer = ''
   const state = createState(model)
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  let cancelled = false
 
   return new ReadableStream({
     async start(controller) {
-      const reader = upstream.getReader()
+      reader = upstream.getReader()
       let errored = false
 
       try {
         while (true) {
           const { done, value } = await reader.read()
-          if (done) break
+          if (done || cancelled) break
 
           buffer += decoder.decode(value, { stream: true })
           const lines = buffer.split('\n')
@@ -147,15 +149,17 @@ export function openaiChatStreamToAnthropic(
         }
       } catch (err) {
         errored = true
-        controller.error(err)
+        if (!cancelled) controller.error(err)
       } finally {
-        if (!errored) {
+        if (!errored && !cancelled) {
           finalizeStream(state)
           flushQueue(state, controller, encoder)
           controller.close()
         }
+        reader.releaseLock()
       }
     },
+    async cancel(reason) { cancelled = true; await reader.cancel(reason) },
   })
 }
 

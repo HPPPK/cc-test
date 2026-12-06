@@ -26,7 +26,7 @@ import {
 } from '../utils/model/model.js'
 import { getSkillToolCommands } from 'src/commands.js'
 import { SKILL_TOOL_NAME } from '../tools/SkillTool/constants.js'
-import { PUBLIC_WEB_ROUTING_GUIDANCE } from '../tools/publicWebGuidance.js'
+import { PUBLIC_WEB_ANSWER_STYLE, PUBLIC_WEB_ROUTING_GUIDANCE } from '../tools/publicWebGuidance.js'
 import { getOutputStyleConfig } from './outputStyles.js'
 import type {
   MCPServerConnection,
@@ -403,7 +403,8 @@ function getSessionSpecificGuidanceSection(
 }
 
 // @[MODEL LAUNCH]: Remove this section when we launch numbat.
-function getOutputEfficiencySection(): string {
+function getOutputEfficiencySection(publicLookup = false): string {
+  const lookupStyle = publicLookup ? '\n\n' + PUBLIC_WEB_ANSWER_STYLE : ''
   if (process.env.USER_TYPE === 'ant') {
     return `# Communicating with the user
 When sending user-facing text, you're writing for a person, not logging to a console. Assume users can't see most tool calls or thinking - only your text output. Before your first tool call, briefly state what you're about to do. While working, give short updates at key moments: when you find something load-bearing (a bug, a root cause), when changing direction, when you've made progress without an update.
@@ -414,7 +415,7 @@ Write user-facing text in flowing prose while eschewing fragments, excessive em 
 
 What's most important is the reader understanding your output without mental overhead or follow-ups, not how terse you are. If the user has to reread a summary or ask you to explain, that will more than eat up the time savings from a shorter first read. Match responses to the task: a simple question gets a direct answer in prose, not headers and numbered sections. While keeping communication clear, also keep it concise, direct, and free of fluff. Avoid filler or stating the obvious. Get straight to the point. Don't overemphasize unimportant trivia about your process or use superlatives to oversell small wins or losses. Use inverted pyramid when appropriate (leading with the action), and if something about your reasoning or process is so important that it absolutely must be in user-facing text, save it for the end.
 
-These user-facing text instructions do not apply to code or tool calls.`
+These user-facing text instructions do not apply to code or tool calls.` + lookupStyle
   }
   return `# Output efficiency
 
@@ -427,7 +428,7 @@ Focus text output on:
 - High-level status updates at natural milestones
 - Errors or blockers that change the plan
 
-If you can say it in one sentence, don't use three. Prefer short, direct sentences over long explanations. This does not apply to code or tool calls.`
+If you can say it in one sentence, don't use three. Prefer short, direct sentences over long explanations. This does not apply to code or tool calls.` + lookupStyle
 }
 
 function getSimpleToneAndStyleSection(): string {
@@ -571,7 +572,7 @@ ${CYBER_RISK_INSTRUCTION}`,
     getActionsSection(),
     getUsingYourToolsSection(enabledTools),
     getSimpleToneAndStyleSection(),
-    getOutputEfficiencySection(),
+    getOutputEfficiencySection(enabledTools.has('Playwright')),
     // === BOUNDARY MARKER - DO NOT MOVE OR REMOVE ===
     ...(shouldUseGlobalCacheScope() ? [SYSTEM_PROMPT_DYNAMIC_BOUNDARY] : []),
     // --- Dynamic content (registry-managed) ---

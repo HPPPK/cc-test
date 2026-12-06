@@ -887,6 +887,7 @@ export const AgentTool = buildTool({
     if (shouldRunAsync) {
       const asyncAgentId = earlyAgentId;
       let workflowReviewerOutcome: DevelopmentReviewerOutcome | undefined;
+      let developmentReceiptStarted = false;
       const recordWorkflowTaskProgress = async (
         status: DevelopmentBatchAgentProgressInput['status'],
         reason?: string,
@@ -895,6 +896,8 @@ export const AgentTool = buildTool({
         if (!managedWorkflowTaskRole || !workflowTaskPlan || !activeWorkflow) return;
 
         if (developmentBatchRole) {
+          // Queue/permit refusals have no durable execution receipt to finish.
+          if (status !== 'running' && !developmentReceiptStarted) return;
           const progress: DevelopmentBatchAgentProgressInput = {
             phaseId: activeWorkflow.activePhaseId!,
             role: developmentBatchRole,
@@ -907,7 +910,10 @@ export const AgentTool = buildTool({
             reviewerOutcome,
             recordedAt: new Date().toISOString(),
           };
-          if (await recordDevelopmentBatchAgentProgressThroughDesktop(progress)) return;
+          if (await recordDevelopmentBatchAgentProgressThroughDesktop(progress)) {
+            if (status === 'running') developmentReceiptStarted = true;
+            return;
+          }
 
           let updateError: unknown;
           rootSetAppState(prev => {
@@ -926,6 +932,7 @@ export const AgentTool = buildTool({
             }
           });
           if (updateError) throw updateError;
+          if (status === 'running') developmentReceiptStarted = true;
           return;
         }
 
@@ -1018,14 +1025,15 @@ export const AgentTool = buildTool({
           const outcome = await runAsyncAgentLifecycle({
           taskId: agentBackgroundTask.agentId,
           abortController: agentBackgroundTask.abortController!,
-          makeStream: onCacheSafeParams => runAgent({
+          makeStream: (onCacheSafeParams, onQueryProgress) => runAgent({
             ...runAgentParams,
             override: {
               ...runAgentParams.override,
               agentId: asAgentId(agentBackgroundTask.agentId),
               abortController: agentBackgroundTask.abortController!
             },
-            onCacheSafeParams
+            onCacheSafeParams,
+            onQueryProgress,
           }),
           metadata,
           description,

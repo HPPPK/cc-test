@@ -300,6 +300,8 @@ export type QueuePriority = 'now' | 'next' | 'later'
 export type QueuedCommand = {
   /** In-memory producer identity for task-notification delivery and GC. */
   taskNotificationId?: string
+  /** In-memory only: terminal UI receipt already published by the producer. */
+  taskTerminalSdkEmitted?: boolean
   messageKind?: MessageKind
   isCompactSummary?: boolean
   isVisibleInTranscriptOnly?: boolean

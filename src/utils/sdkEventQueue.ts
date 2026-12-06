@@ -89,6 +89,19 @@ export type SdkEvent =
 
 const MAX_QUEUE_SIZE = 1000
 const queue: SdkEvent[] = []
+const sdkEventListeners = new Set<() => void>()
+
+/** Wake the headless output sink independently of the model's next yielded chunk. */
+export function subscribeSdkEvents(listener: () => void): () => void {
+  sdkEventListeners.add(listener)
+  if (queue.length) listener()
+  return () => { sdkEventListeners.delete(listener) }
+}
+
+/** Legacy producers still emit on dequeue; immediate producers must not emit twice. */
+export function shouldEmitQueuedTaskTerminalSdk(command: { taskTerminalSdkEmitted?: boolean }, hasStatus: boolean): boolean {
+  return hasStatus && !command.taskTerminalSdkEmitted
+}
 
 export function enqueueSdkEvent(event: SdkEvent): void {
   // SDK events are only consumed (drained) in headless/streaming mode.
@@ -100,6 +113,9 @@ export function enqueueSdkEvent(event: SdkEvent): void {
     queue.shift()
   }
   queue.push(event)
+  for (const listener of sdkEventListeners) {
+    try { listener() } catch { sdkEventListeners.delete(listener) }
+  }
 }
 
 export function drainSdkEvents(): Array<

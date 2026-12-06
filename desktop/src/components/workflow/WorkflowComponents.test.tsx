@@ -3727,7 +3727,7 @@ describe('WorkflowTransitionControls Chinese route cards', () => {
       />,
     )
 
-    expect(screen.getByText('当前阶段结果已准备好，请确认是否进入下一阶段。')).toBeInTheDocument()
+    expect(screen.getByText('请核对调整原因及目标阶段，确认后返回指定阶段继续处理。')).toBeInTheDocument()
     expect(screen.getAllByText(/返回 Stage 4：分批实现与审查/).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: /返回指定阶段/ })).toBeInTheDocument()
   })

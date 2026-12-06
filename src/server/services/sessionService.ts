@@ -33,6 +33,7 @@ import type { WorkflowSessionMetadata } from './workflowTypes.js'
 import { readWorkflowSessionMetadata, workflowMetadataDecision } from './workflowSessionMetadataReader.js'
 import type { ExpertSessionMetadata } from './expertPackRegistryService.js'
 import { expertRuntimeSessionStore } from './expertRuntimeSessionStore.js'
+import { AgentRunLedgerService } from './agentRunLedgerService.js'
 
 // ============================================================================
 // Types
@@ -1214,16 +1215,19 @@ export class SessionService {
     }
 
     const matches: Array<{ filePath: string; projectDir: string; mtimeMs: number }> = []
-    for (const dir of projectDirs) {
-      const filePath = path.join(projectsDir, dir, `${sessionId}.jsonl`)
-      try {
-        if (!(await fs.lstat(path.join(projectsDir, dir))).isDirectory()) continue
-        const stat = await fs.lstat(filePath)
-        if (!stat.isFile()) continue
-        matches.push({ filePath, projectDir: dir, mtimeMs: stat.mtimeMs })
-      } catch {
-        continue
-      }
+    // A workflow tool reads this path before execution. Serial probes across
+    // hundreds of unrelated project folders can exhaust its state deadline.
+    // Bound I/O while still checking every duplicate and rejecting symlinks.
+    for (let offset = 0; offset < projectDirs.length; offset += 8) {
+      const candidates = await Promise.all(projectDirs.slice(offset, offset + 8).map(async dir => {
+        const filePath = path.join(projectsDir, dir, `${sessionId}.jsonl`)
+        try {
+          if (!(await fs.lstat(path.join(projectsDir, dir))).isDirectory()) return null
+          const stat = await fs.lstat(filePath)
+          return stat.isFile() ? { filePath, projectDir: dir, mtimeMs: stat.mtimeMs } : null
+        } catch { return null }
+      }))
+      for (const candidate of candidates) if (candidate) matches.push(candidate)
     }
 
     return matches
@@ -2223,6 +2227,7 @@ export class SessionService {
 
   async getSessionTaskNotifications(
     sessionId: string,
+    options: { includeConsumedResults?: boolean } = {},
   ): Promise<SessionTaskNotification[]> {
     const found = await this.findSessionFile(sessionId)
     if (!found) {
@@ -2231,15 +2236,88 @@ export class SessionService {
 
     const entries = await this.readJsonlFile(found.filePath)
     const notifications: SessionTaskNotification[] = []
+    const toolUses = new Map<string, { name: string; description?: string }>()
+    const launches = new Map<string, { toolUseId: string; description?: string }>()
+    const inferred = new Map<string, SessionTaskNotification>()
+    const runningPollAt = new Map<string, number>()
     for (const entry of entries) {
+      if (options.includeConsumedResults && entry.message?.role === 'assistant' && Array.isArray(entry.message.content)) {
+        for (const value of entry.message.content) {
+          if (!value || typeof value !== 'object') continue
+          const block = value as Record<string, unknown>
+          if (block.type !== 'tool_use' || typeof block.id !== 'string' || typeof block.name !== 'string') continue
+          const input = block.input as Record<string, unknown> | undefined
+          toolUses.set(block.id, { name: block.name, description: typeof input?.description === 'string' ? input.description : undefined })
+        }
+      }
       if (entry.message?.role !== 'user') continue
       const notification = this.parseTaskNotificationContent(
         entry.message.content,
         entry.timestamp,
       )
       if (notification) notifications.push(notification)
+      if (!options.includeConsumedResults || !Array.isArray(entry.message.content)) continue
+      for (const value of entry.message.content) {
+        if (!value || typeof value !== 'object') continue
+        const block = value as Record<string, unknown>
+        if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string' || block.is_error) continue
+        const tool = toolUses.get(block.tool_use_id)
+        const text = this.extractTextBlocks(block.content).join('\n')
+        if (tool?.name === 'Agent' || tool?.name === 'Task') {
+          const agentId = /^Async agent launched successfully\.\s+agentId:\s*([\w-]+)/.exec(text)?.[1]
+          if (agentId) launches.set(agentId, { toolUseId: block.tool_use_id, description: tool.description })
+        } else if (tool?.name === 'TaskOutput') {
+          // Only the trusted tool wrapper counts. XML inside an agent's output
+          // or an unrelated Read result must not manufacture task completion.
+          const header = text.split('<output>', 1)[0] ?? ''
+          if (this.readXmlTag(header, 'retrieval_status') !== 'success' || this.readXmlTag(header, 'task_type') !== 'local_agent') continue
+          const taskId = this.readXmlTag(header, 'task_id')
+          const launch = taskId ? launches.get(taskId) : undefined
+          if (!taskId || !launch) continue
+          const status = this.readXmlTag(header, 'status')
+          if (status === 'running' || status === 'pending' || status === 'waiting_user' || status === 'blocked') {
+            inferred.delete(taskId)
+            const at = Date.parse(entry.timestamp ?? '')
+            runningPollAt.set(taskId, Math.max(runningPollAt.get(taskId) ?? -Infinity, Number.isFinite(at) ? at : Infinity))
+          } else if (status === 'completed' || status === 'failed' || status === 'stopped') {
+            inferred.set(taskId, { taskId, toolUseId: launch.toolUseId, status,
+              ...(launch.description ? { summary: launch.description } : {}),
+              result: this.readXmlTag(text, 'output'), timestamp: entry.timestamp })
+          }
+        }
+      }
     }
-    return notifications
+    if (options.includeConsumedResults) {
+      const ledgers = new AgentRunLedgerService({ configDir: this.getConfigDir() })
+      const unresolved = [...launches].filter(([taskId]) => !inferred.has(taskId))
+      for (let offset = 0; offset < unresolved.length; offset += 8) {
+        const receipts = await Promise.all(unresolved.slice(offset, offset + 8).map(async ([taskId, launch]): Promise<SessionTaskNotification | null> => {
+          const ledger = await ledgers.getRun(sessionId, taskId).catch(() => null)
+          // A generic model/tool completion is not an accepted task receipt.
+          // Use only an explicit lifecycle/typed workflow terminal, correlated
+          // to this transcript's Agent launch, and newer than a running poll.
+          const lifecycle = ledger?.events.filter(event => event?.type === 'status_changed' && typeof event.toolUseId === 'string'
+            && /:(?:terminal-(?:succeeded|failed|blocked)|workflow-task-(?:running|succeeded|failed|blocked)|running)$/.test(event.toolUseId)).at(-1)
+          if (!lifecycle || (lifecycle.status !== 'completed' && lifecycle.status !== 'failed') || ledger?.status !== lifecycle.status) return null
+          const at = typeof lifecycle.recordedAt === 'string' ? Date.parse(lifecycle.recordedAt) : NaN
+          if (!Number.isFinite(at) || at <= (runningPollAt.get(taskId) ?? -Infinity)) return null
+          return { taskId, toolUseId: launch.toolUseId, status: lifecycle.status,
+            ...(launch.description ? { summary: launch.description } : {}), timestamp: lifecycle.recordedAt }
+        }))
+        for (const receipt of receipts) if (receipt) inferred.set(receipt.taskId, receipt)
+      }
+    }
+    // Consuming TaskOutput can suppress the separate XML notification. Restore
+    // its explicit terminal receipt without rewriting old transcripts/ledgers.
+    const explicitUpdatedAt = new Map<string, number>()
+    for (const notification of notifications) {
+      const at = Date.parse(notification.timestamp ?? '')
+      explicitUpdatedAt.set(notification.toolUseId, Math.max(explicitUpdatedAt.get(notification.toolUseId) ?? 0, Number.isFinite(at) ? at : Infinity))
+    }
+    return [...notifications, ...[...inferred.values()].filter(notification => {
+      const explicitAt = explicitUpdatedAt.get(notification.toolUseId)
+      return explicitAt === undefined || Date.parse(notification.timestamp ?? '') > explicitAt
+    })]
   }
 
   // --------------------------------------------------------------------------
@@ -2285,7 +2363,13 @@ export class SessionService {
         !this.isToolResultContent(entry.message.content)
       ) {
         suppressTaskNotificationResponse = false
-      } else if (suppressTaskNotificationResponse) {
+      } else if (
+        suppressTaskNotificationResponse
+        // Explicit public provenance survives history sync. Untagged legacy
+        // acknowledgments remain hidden until the next human turn.
+        && entry.messageKind !== 'assistant_response'
+        && entry.messageKind !== 'tool_exchange'
+      ) {
         continue
       }
 

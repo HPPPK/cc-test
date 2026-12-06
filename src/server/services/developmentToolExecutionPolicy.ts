@@ -56,8 +56,10 @@ export function developmentExecutionCapabilityPrompt(state: WorkflowSessionState
     `Reviewer tools: ${[...REVIEW_TOOLS].filter(tool => developmentWorkerToolAllowed(tool, 'reviewer', state)).join(', ')}. Reviewer cannot run Bash, PowerShell or browser actions; assign executable validation to Coder or QA and have Reviewer inspect its evidence.`,
     'Every delivery-plan DAG Batch, including execution_mode=read-only, has a Coder attempt followed by Reviewer. Read-only means evidence/check work without product edits; it does not create a Reviewer-only Batch.',
     'QA/Debug are supporting validation/investigation tasks; omit workflow_parallel_plan. Coder/Reviewer follow the full recorded plan and the runtime background-dispatch contract below. Never dispatch a dependent Batch before its prerequisites pass.',
+    'Start App / Stop App are desktop UI controls, not callable Agent tools. Coder and QA cannot invoke them. Keep real host-origin start/stop receipts and host preview feedback in the existing local-preview phase. Do not make host Start/Stop receipts an exit condition of a Stage 4 Batch; plan its executable local HTML interaction checks with the declared WorkflowBrowser instead. User authorization to use the desktop preview does not add a missing tool to an Agent. Preserve the later host-preview checks; isolated browser observations do not prove the real host origin or process lifecycle.',
     ...(developmentHostManagedPreviewRequired(state) ? ['Host-managed preview: use the desktop Start App / Stop App controls as the only preview process owner. The Leader has no Bash/PowerShell in this phase. Ask the user to start the host preview, observe its real URL and report feedback once. Plain index.html needs no dependencies or Python. If the host control is unavailable, record that concrete blocker rather than launching another server. Debug may use bounded diagnostic commands for a reported issue, and returns findings without repairs.'] : []),
     'When declared, use WorkflowBrowser for workspace HTML interaction checks; it uses isolated managed Chromium and returns screenshots, action observations and errors. Public-web Playwright cannot access localhost or file URLs. Do not recreate CDP/Edge scripts or request external computer-use access for a local HTML scenario supported by WorkflowBrowser.',
+    WORKFLOW_BROWSER_STORAGE_GUIDANCE,
     'On WORKFLOW_TASK_WAIT_STALLED, preserve the batch and logs. Do not repeat unchanged waits, poll the same file indefinitely or launch a duplicate worker; report the concrete blocker and offer explicit retry or pause.',
   ].join('\n')
 }
@@ -237,3 +239,4 @@ export function developmentToolCallViolation(
   }
   return null
 }
+import { WORKFLOW_BROWSER_STORAGE_GUIDANCE } from './workflowBrowserStorage.js'

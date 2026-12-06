@@ -8323,6 +8323,36 @@ describe('WebSocket handler workflow runtime gating', () => {
     expect(persisted.state?.pendingConfirmation).toMatchObject({ status: 'pending' })
   })
 
+  it('releases a stopped output fence only after a valid explicit phase confirmation is persisted', async () => {
+    const sessionId = `workflow-stopped-confirm-${crypto.randomUUID()}`
+    const ws = makeClientSocket(sessionId)
+    const stateService = new WorkflowSessionStateService()
+    const sendMessage = spyOn(conversationService, 'sendMessage').mockReturnValue(true)
+    spyOn(SettingsService.prototype, 'getUserSettings').mockResolvedValue({ model: 'main-session-sonnet' })
+    spyOn(ProviderService.prototype, 'listProviders').mockResolvedValue({ providers: [], activeId: null })
+    spyOn(conversationService, 'startSession').mockResolvedValue()
+    spyOn(conversationService, 'stopSessionAndWait').mockResolvedValue()
+    spyOn(conversationService, 'hasSession').mockReturnValue(true)
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue(process.cwd())
+    spyOn(conversationService, 'onOutput').mockImplementation(() => {})
+    spyOn(conversationService, 'clearOutputCallbacks').mockImplementation(() => {})
+    spyOn(sessionService, 'getSessionWorkDir').mockResolvedValue(process.cwd())
+    spyOn(sessionService, 'appendSessionMetadata').mockResolvedValue()
+    await stateService.writeState(sessionId, makePendingWorkflowState(sessionId))
+    handleWebSocket.open(ws)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'stop_generation' }))
+    const progress = { type: 'system', subtype: 'task_progress', task_id: 'worker', message: 'progress' }
+    expect(translateCliMessage(progress, sessionId).some(message => message.type === 'status')).toBe(false)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'workflow_transition', phaseId: 'requirements-clarification',
+      action: 'confirm', confirmationId: 'submit-requirements-ready', stateVersion: 2, transitionId: 'stale-stopped-confirm' }))
+    await waitForCondition(() => parseSentMessages(ws).some(message => message.type === 'error' && message.code === 'WORKFLOW_STATE_STALE'))
+    expect(translateCliMessage(progress, sessionId).some(message => message.type === 'status')).toBe(false)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'workflow_transition', phaseId: 'requirements-clarification',
+      action: 'confirm', confirmationId: 'submit-requirements-ready', stateVersion: 3, transitionId: 'valid-stopped-confirm' }))
+    await waitForCondition(() => sendMessage.mock.calls.some(([id]) => id === sessionId))
+    expect(translateCliMessage(progress, sessionId).some(message => message.type === 'status')).toBe(true)
+  })
+
   it('replays duplicate websocket transitionId without duplicate advancement and returns the authoritative state', async () => {
     const sessionId = `workflow-duplicate-${crypto.randomUUID()}`
     const ws = makeClientSocket(sessionId)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
   createCurrentTurnLocalCommandForwarder,
+  handleWebSocket,
   translateCliMessage,
 } from '../ws/handler.js'
 import { parseSlashCommand } from '../../utils/slashCommandParsing.js'
@@ -41,6 +42,26 @@ describe('WebSocket memory events', () => {
 })
 
 describe('WebSocket background task events', () => {
+  it('keeps a stopped turn idle across late progress and terminal callbacks', async () => {
+    const sessionId = `stopped-${crypto.randomUUID()}`
+    const sent: unknown[] = []
+    const ws = { data: { sessionId, channel: 'client' }, send: (value: string) => { sent.push(JSON.parse(value)); return 1 } }
+    await handleWebSocket.message(ws as never, JSON.stringify({ type: 'stop_generation' }))
+    expect(sent).toContainEqual(expect.objectContaining({ type: 'status', state: 'idle' }))
+    const progress = { type: 'system', subtype: 'task_progress', task_id: 'worker', message: 'Late progress' }
+    expect(translateCliMessage(progress, sessionId).map(message => message.type)).toEqual(['system_notification'])
+    translateCliMessage({ type: 'result', is_error: false, usage: {} }, sessionId)
+    expect(translateCliMessage(progress, sessionId).map(message => message.type)).toEqual(['system_notification'])
+    const completed = translateCliMessage({ type: 'result', is_error: true, errors: ['Interrupted'] }, sessionId)
+    expect(completed.map(message => message.type)).toEqual(['message_complete'])
+    expect(translateCliMessage(progress, sessionId).map(message => message.type)).toEqual(['system_notification'])
+    expect(translateCliMessage({ type: 'stream_event', event: { type: 'message_start' } }, sessionId)).toEqual([])
+    const terminal = translateCliMessage({ type: 'system', subtype: 'task_notification', task_id: 'worker', status: 'completed' }, sessionId)
+    expect(terminal.some(message => message.type === 'system_notification')).toBe(true)
+    expect(terminal.some(message => message.type === 'status')).toBe(false)
+    expect(translateCliMessage(progress, `active-${crypto.randomUUID()}`).some(message => message.type === 'status')).toBe(true)
+  })
+
   it('forwards task start and progress as structured desktop notifications', () => {
     const started = {
       type: 'system',

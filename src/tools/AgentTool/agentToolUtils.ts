@@ -15,6 +15,7 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { clearDumpState } from '../../services/api/dumpPrompts.js'
+import { recordAgentRunEvent } from '../../services/tools/agentRunLedgerRuntime.js'
 import { closeCompletedExpertAgentPlaywrightBrowser } from '../../services/tools/expertAgentPlaywrightLifecycle.js'
 import { isFileFirstExpertResearchAgentType } from '../../services/tools/expertFileFirstResearchProtocol.js'
 import { loadExpertPostReviewEvidenceAbsorptionContext, recordExpertSubagentResearchAudit, type ExpertResearchSourceAssignment } from '../../services/tools/expertSubagentSkillRuntime.js'
@@ -1346,11 +1347,13 @@ export async function runAsyncAgentLifecycle({
   validateFinalMessage,
   validateWorkflowExecution = false,
   beforeTerminal,
+  recordRunEvent = recordAgentRunEvent,
 }: {
   taskId: string
   abortController: AbortController
   makeStream: (
     onCacheSafeParams: ((p: CacheSafeParams) => void) | undefined,
+    onQueryProgress?: (message: import('./runAgent.js').QueryMessage) => void,
   ) => AsyncGenerator<MessageType, void>
   metadata: Parameters<typeof finalizeAgentTool>[2]
   description: string
@@ -1365,13 +1368,17 @@ export async function runAsyncAgentLifecycle({
   validateFinalMessage?: (message: string) => AgentFinalMessageValidation
   validateWorkflowExecution?: boolean
   beforeTerminal?: (outcome: AsyncAgentLifecycleOutcome) => Promise<void>
+  recordRunEvent?: typeof recordAgentRunEvent
 }): Promise<AsyncAgentLifecycleOutcome> {
   let stopSummarization: (() => void) | undefined
   const agentMessages: MessageType[] = []
   let workflowExecutionError: string | undefined
   const executedToolNames = new Map<string, string>()
   const workflowControlTools = new Set(['TaskOutput', 'TaskStop', 'AskUserQuestion', 'request_workflow_route', 'submit_phase_completion', 'AgentOutputTool', 'BashOutputTool'])
+  const lifecycleReceiptId = crypto.randomUUID()
   try {
+    await recordRunEvent({ runId: agentIdForCleanup, eventType: 'status_changed',
+      toolUseId: `${lifecycleReceiptId}:running`, status: 'running' }).catch(() => false)
     const tracker = createProgressTracker()
     const resolveActivity = createActivityDescriptionResolver(
       toolUseContext.options.tools,
@@ -1387,7 +1394,29 @@ export async function runAsyncAgentLifecycle({
           stopSummarization = stop
         }
       : undefined
-    for await (const message of makeStream(onCacheSafeParams)) {
+    let lastStreamNotice = 0
+    let lastStreamKind = ''
+    const onQueryProgress = (message: import('./runAgent.js').QueryMessage) => {
+      const task = toolUseContext.getAppState().tasks[taskId]
+      if (abortController.signal.aborted || !isLocalAgentTask(task) || task.status !== 'running'
+        || message.type !== 'stream_event' || message.event.type !== 'content_block_delta') return
+      const delta = message.event.delta
+      const text = delta.type === 'input_json_delta' ? delta.partial_json
+        : delta.type === 'text_delta' ? delta.text : delta.type === 'thinking_delta' ? delta.thinking : ''
+      if (!text) return
+      tracker.streamedCharacters = (tracker.streamedCharacters ?? 0) + text.length
+      updateAsyncAgentProgress(taskId, getProgressUpdate(tracker), rootSetAppState)
+      // Coalesce by actual received characters, never elapsed time or invented tokens.
+      if (delta.type !== lastStreamKind || tracker.streamedCharacters - lastStreamNotice >= 4096) {
+        lastStreamKind = delta.type
+        lastStreamNotice = tracker.streamedCharacters
+        const activity = delta.type === 'input_json_delta' ? '正在生成工具参数，尚未执行' : delta.type === 'thinking_delta' ? '正在接收模型推理' : '正在生成回复'
+        emitTaskProgressEvent({ taskId, toolUseId: toolUseContext.toolUseId, description,
+          startTime: metadata.startTime, totalTokens: getTokenCountFromTracker(tracker), toolUses: tracker.toolUseCount,
+          summary: `${activity}（已接收 ${tracker.streamedCharacters} 字符）` })
+      }
+    }
+    for await (const message of makeStream(onCacheSafeParams, onQueryProgress)) {
       agentMessages.push(message)
       if (validateWorkflowExecution && message.type === 'assistant' && Array.isArray(message.message.content)) {
         for (const block of message.message.content) if (block.type === 'tool_use') executedToolNames.set(block.id, block.name)
@@ -1475,6 +1504,12 @@ export async function runAsyncAgentLifecycle({
     finalMessage = extractTextContent(agentResult.content, '\n')
     await persistAgentTaskOutput(taskId, finalMessage)
     await beforeTerminal?.(terminalOutcome)
+    await recordRunEvent({
+      runId: agentIdForCleanup,
+      eventType: 'status_changed',
+      toolUseId: `${lifecycleReceiptId}:terminal-${terminalOutcome.status}`,
+      status: terminalOutcome.status === 'succeeded' ? 'completed' : 'blocked',
+    }).catch(() => false)
 
     // Mark task completed FIRST so TaskOutput(block=true) unblocks
     // immediately, then notify the parent before any optional cleanup. The
@@ -1530,6 +1565,12 @@ export async function runAsyncAgentLifecycle({
       terminalReason += `; Workflow task receipt persistence failed: ${errorMessage(receiptError)}`
       logForDebugging(terminalReason)
     }
+    await recordRunEvent({
+      runId: agentIdForCleanup,
+      eventType: 'status_changed',
+      toolUseId: `${lifecycleReceiptId}:terminal-failed`,
+      status: 'failed',
+    }).catch(() => false)
     try {
       await recordInterruptedExpertAgentResearchAudit({
         agentId: agentIdForCleanup,

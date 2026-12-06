@@ -1,5 +1,5 @@
 import '../toolFixtures.test.js'
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { AppState } from '../../state/AppState.js'
 import { IDLE_SPECULATION_STATE } from '../../state/AppStateStore.js'
 import { createTaskStateBase } from '../../Task.js'
@@ -8,8 +8,14 @@ import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentT
 import { getCommandQueue, resetCommandQueue } from '../../utils/messageQueueManager.js'
 import { createAssistantMessage } from '../../utils/messages.js'
 import { runAsyncAgentLifecycle } from './agentToolUtils.js'
+import { WorkflowWaitBudget } from '../../utils/task/workflowWaitBudget.js'
+import { drainSdkEvents } from '../../utils/sdkEventQueue.js'
+import { getIsInteractive, setIsInteractive } from '../../bootstrap/state.js'
 
 afterEach(resetCommandQueue)
+let interactive = getIsInteractive()
+beforeEach(() => { interactive = getIsInteractive(); setIsInteractive(false); drainSdkEvents() })
+afterEach(() => { setIsInteractive(interactive); drainSdkEvents() })
 
 function fixture() {
   const taskId = 'workflow-receipt-test'
@@ -33,7 +39,7 @@ function fixture() {
     rootSetAppState: update => { state = update(state) }, agentIdForCleanup: taskId,
     enableSummarization: false, getWorktreeResult: async () => ({}),
   }
-  return { options, task: () => state.tasks[taskId] }
+  return { options, task: () => state.tasks[taskId] as LocalAgentTaskState | undefined }
 }
 
 test('persists a workflow terminal receipt before local completion and parent notification', async () => {
@@ -62,4 +68,57 @@ test('receipt failure settles the local task as failed and never notifies succes
   expect(queue).toContain('<status>failed</status>')
   expect(queue).toContain('WORKFLOW_TASK_RECEIPT_UNAVAILABLE')
   expect(queue).not.toContain('<status>completed</status>')
+})
+
+test('actual child stream deltas prevent false unchanged-wait diagnosis before any completed message', async () => {
+  const f = fixture()
+  let now = 0
+  const wait = new WorkflowWaitBudget(() => 'live-stream-fixture', () => now)
+  let observed = 0
+  const outcome = await runAsyncAgentLifecycle({ ...f.options,
+    async *makeStream(_cache, onQueryProgress) {
+      for (const delta of [
+        { type: 'input_json_delta', partial_json: '{"actions":[' },
+        { type: 'thinking_delta', thinking: 'checking field boundaries' },
+        { type: 'text_delta', text: 'Browser checks finished' },
+      ]) {
+        onQueryProgress?.({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta } } as never)
+        const progress = f.task()?.progress as { streamedCharacters?: number }
+        expect(progress.streamedCharacters).toBeGreaterThan(observed)
+        observed = progress.streamedCharacters!
+        expect(f.task()?.status).toBe('running')
+        expect(progress).toMatchObject({ toolUseCount: 0, tokenCount: 0 })
+        expect(wait.observe('worker', 1, JSON.stringify(progress), true)).toBe(false)
+        now += 120_001
+      }
+      yield createAssistantMessage({ content: 'Review completed.' })
+    },
+  })
+  expect(outcome.status).toBe('succeeded')
+  // No timer, fake heartbeat or fabricated token/tool count is needed.
+  expect(observed).toBeGreaterThan(0)
+})
+
+test('stream activity is honest, ignores metadata and cannot reopen a terminal attempt', async () => {
+  const f = fixture()
+  drainSdkEvents()
+  let late: ((message: any) => void) | undefined
+  const outcome = await runAsyncAgentLifecycle({ ...f.options,
+    async *makeStream(_cache, progress) {
+      late = progress
+      progress?.({ type: 'stream_event', event: { type: 'message_start' } } as never)
+      progress?.({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '' } } } as never)
+      expect(f.task()?.progress?.streamedCharacters).toBeUndefined()
+      progress?.({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"value":' } } } as never)
+      expect(drainSdkEvents()).toContainEqual(expect.objectContaining({ subtype: 'task_progress',
+        summary: expect.stringContaining('尚未执行'), usage: expect.objectContaining({ total_tokens: 0, tool_uses: 0 }) }))
+      yield createAssistantMessage({ content: 'Done.' })
+    },
+  })
+  expect(outcome.status).toBe('succeeded')
+  const before = JSON.stringify(f.task())
+  drainSdkEvents()
+  late?.({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'late' } } })
+  expect(JSON.stringify(f.task())).toBe(before)
+  expect(drainSdkEvents()).toEqual([])
 })

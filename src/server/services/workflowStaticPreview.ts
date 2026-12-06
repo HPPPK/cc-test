@@ -1,13 +1,7 @@
 import { createServer } from 'node:http'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
-}
+import { workflowPreviewContentType } from './workflowPreviewContentType.js'
 
 /** Plain projects need no model-generated shell, Python installation or fixed port. */
 export async function startWorkflowStaticPreview(workspace: string): Promise<{ url: string; port: number; close: () => Promise<void> }> {
@@ -21,7 +15,7 @@ export async function startWorkflowStaticPreview(workspace: string): Promise<{ u
       const relative = path.relative(root, target)
       if (relative.startsWith('..') || path.isAbsolute(relative)) { response.writeHead(403).end(); return }
       if (!(await stat(target)).isFile()) { response.writeHead(404).end(); return }
-      response.writeHead(200, { 'content-type': MIME[path.extname(target).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-store' })
+      response.writeHead(200, { 'content-type': workflowPreviewContentType(target), 'cache-control': 'no-store' })
       response.end(request.method === 'HEAD' ? undefined : await readFile(target))
     } catch (error) {
       response.writeHead(error instanceof URIError ? 400 : 404).end()

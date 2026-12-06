@@ -168,6 +168,9 @@ export function validateDevelopmentBatchPlanTasks(plan: DevelopmentBatchPlanTask
     if (task.executionMode === 'write' && task.writeScopes.length === 0) {
       issues.push(`Batch ${task.id} is a write Batch and must declare at least one write_scope.`)
     }
+    if (task.executionMode === 'read' && task.writeScopes.length > 0) {
+      issues.push(`Batch ${task.id} is read-only and cannot declare write scopes. Return to delivery-plan to plan an authorized write repair; a scope amendment does not change execution_mode.`)
+    }
   }
 
   for (const task of plan) {
@@ -419,7 +422,7 @@ export function developmentBatchHandoffPrompt(state: WorkflowSessionState): stri
       `Treat ${relativePath} as the authoritative, already-validated Stage 3 Batch plan. Only an approved server-side scope amendment may update it within Stage 4.`,
       'workflow_parallel_plan.task_id is the original Batch ID from tasks, for example B1; workflow_role selects coder or reviewer. Never pass internal ledger IDs such as development-batch:B1:coder or scheduler IDs such as B1::coder as task_id.',
       'Every Coder/Reviewer Agent call must reuse its complete tasks array without changing IDs, dependencies, write scopes, resource claims, or execution modes.',
-      'Do not edit delivery-plan.md from Stage 4 to work around a scheduling error. For a necessary small existing-file scope addition, wait for current workers to finish, then request_workflow_route intent=rework_current_phase with scopeAmendment={batchId,addWriteScopes:["exact/relative/file"]} and a concrete rationale. Its confirmation updates the accepted plan and actual write permissions together; ordinary AskUserQuestion answers do not grant file scope. Re-read the amended complete tasks array after approval. Structural changes to goals, dependencies or resources still require Stage 3.',
+      'Do not edit delivery-plan.md from Stage 4 to work around a scheduling error. For a necessary small existing-file scope addition, wait for current workers to finish, then request_workflow_route intent=rework_current_phase with scopeAmendment={batchId,addWriteScopes:["exact/relative/file"]} and a concrete rationale. Its confirmation updates the accepted plan and actual write permissions together; ordinary AskUserQuestion answers do not grant file scope. Re-read the amended complete tasks array after approval. Scope amendments apply only to write Batches; never add write scopes to a read-only Batch or silently change execution_mode. A source defect found by read-only validation that requires plan changes returns explicitly to delivery-plan (Stage 3), preserving files and evidence. Structural changes to goals, dependencies or resources still require Stage 3.',
       'Reviewer launch and resume automatically receive the current successful Coder report and actual command receipts from existing task records. Inspect that packet and its transcript reference before asking for another run. Production database selection does not imply every test requires a live production database.',
     ].join('\n')
   }

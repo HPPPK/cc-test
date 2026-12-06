@@ -196,9 +196,9 @@ export function WorkflowTransitionControls({
       <div className="flex items-start gap-3">
         <Icon />
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">{scopeAmendment ? t('workflows.transition.scopeConfirmTitle', { batch: scopeAmendment.batchId }) : t(isPauseRoute ? 'workflows.transition.pauseTitle' : isReworkRoute ? 'workflows.transition.reworkConfirmTitle' : 'workflows.transition.confirmTitle')}</h2>
+          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">{scopeAmendment ? t('workflows.transition.scopeConfirmTitle', { batch: scopeAmendment.batchId }) : t(isJumpRoute ? 'workflows.transition.routeConfirmTitle' : isPauseRoute ? 'workflows.transition.pauseTitle' : isReworkRoute ? 'workflows.transition.reworkConfirmTitle' : 'workflows.transition.confirmTitle')}</h2>
           <p className="mt-1 text-xs leading-5 text-[var(--color-text-secondary)]">
-            {t(scopeAmendment ? 'workflows.transition.scopeConfirmDescription' : isPauseRoute ? 'workflows.transition.pauseDescription' : isReworkRoute ? 'workflows.transition.reworkConfirmDescription' : isFinalConfirmation ? 'workflows.transition.finishDescription' : 'workflows.transition.confirmDescription')}
+            {t(scopeAmendment ? 'workflows.transition.scopeConfirmDescription' : isJumpRoute ? 'workflows.transition.routeConfirmDescription' : isPauseRoute ? 'workflows.transition.pauseDescription' : isReworkRoute ? 'workflows.transition.reworkConfirmDescription' : isFinalConfirmation ? 'workflows.transition.finishDescription' : 'workflows.transition.confirmDescription')}
           </p>
         </div>
       </div>
@@ -211,7 +211,8 @@ export function WorkflowTransitionControls({
         <div className="text-xs font-semibold text-[var(--color-text-primary)]">{t('workflows.transition.summaryTitle')}</div>
         <ul className="mt-1.5 space-y-1 text-xs leading-5 text-[var(--color-text-secondary)]">
           <li>{t('workflows.transition.currentPhase', { phase: formatWorkflowPhaseSummary(workflow) })}</li>
-          <li>{t(scopeAmendment ? 'workflows.transition.scopeKeyResult' : isPauseRoute ? 'workflows.transition.pauseKeyResult' : isReworkRoute ? 'workflows.transition.reworkKeyResult' : 'workflows.transition.keyResult')}</li>
+          <li>{t(scopeAmendment ? 'workflows.transition.scopeKeyResult' : isJumpRoute ? 'workflows.transition.routeKeyResult' : isPauseRoute ? 'workflows.transition.pauseKeyResult' : isReworkRoute ? 'workflows.transition.reworkKeyResult' : 'workflows.transition.keyResult')}</li>
+          {isJumpRoute && workflow.pendingRoute?.rationale ? <li>{workflow.pendingRoute.rationale}</li> : null}
           {scopeAmendment?.addWriteScopes.map(path => <li key={path}><code className="break-all">{path}</code></li>)}
           {scopeAmendment ? <li>{workflow.pendingRoute?.rationale}</li> : null}
           {routeTarget && !isReworkRoute ? <li>{t('workflows.transition.nextStep', { step: routeTarget })}</li> : null}

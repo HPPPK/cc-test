@@ -1,0 +1,7 @@
+# Browser validation must cover the acceptance controls
+
+- Surface: server/tool runtime; canonical seven-stage development flow stays unchanged.
+- Evidence: source68 live session cf2e792d-aa72-45b9-a219-b22ab3ba7822 reached stage4 B6 after B1-B5 acceptance. Native select, confirm branches and new-tab navigation could not be proved with click/fill/press alone. The QA task remained not ready and Reviewer correctly blocked. External file-browser QA passed 28 cases, but does not replace the built-in evidence or lift a genuine paused execution guard.
+- Repair: shared WorkflowBrowser schema/runner provide value-based select, explicitly declared accept/dismiss, bounded CSS selector observations and opt-in new-tab navigation observation. No arbitrary script, real target fetch, timeout increase or auto retry. New-tab target uses an intercepted synthetic document and returns contentNotFetched; it is never a research source.
+- Regression: workflowBrowserValidation.test.ts uses portable Node/Chromium to prove select value, Unicode input counts, both confirm branches, no-dialog listener cleanup, default dismissal, explicit synthetic new-tab URL/original-page preservation, and default public-navigation denial. WorkflowBrowserTool.test.ts checks prompt/capability alignment.
+- Operational rule: freeze source during live acceptance. If a new capability defect is proved, formally pause the session, record incomplete stage and aborted gates, then repair and rebuild before rerunning. Do not call external QA or question acknowledgement an automatic workflow recovery.

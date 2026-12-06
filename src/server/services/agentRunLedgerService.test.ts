@@ -16,6 +16,17 @@ async function createService() {
 }
 
 describe('AgentRunLedgerService', () => {
+  test.each(['completed', 'failed'] as const)('late tool receipts do not revive a %s run, explicit resume still works', async status => {
+    const service = await createService()
+    await service.appendEvent({ sessionId: 'session-1', runId: 'run-1', eventType: 'status_changed', status })
+    const late = await service.appendEvent({ sessionId: 'session-1', runId: 'run-1', eventType: 'tool_completed', toolUseId: 'late-tool', status: 'running' })
+    expect(late.status).toBe(status)
+    expect(late.events.at(-1)?.type).toBe('tool_completed')
+    const resumed = await service.appendEvent({ sessionId: 'session-1', runId: 'run-1', eventType: 'status_changed', toolUseId: 'resume', status: 'running' })
+    expect(resumed.status).toBe('running')
+    expect(resumed.schemaVersion).toBe(1)
+  })
+
   test('records tool, Skill and artifact receipts idempotently without storing delivery keys', async () => {
     const service = await createService()
     const started = await service.appendEvent({

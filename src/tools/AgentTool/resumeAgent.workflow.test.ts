@@ -19,8 +19,107 @@ import type { Message } from '../../types/message.js'
 import { recordDevelopmentBatchAgentProgress } from '../../server/services/workflowDevelopmentBatchAgentProgress.js'
 import { FORK_AGENT } from './forkSubagent.js'
 import { installNonLiveSubscriptionMetadataFixture } from '../__fixtures__/subscriptionMetadata.js'
+import * as scheduling from './workflowTaskScheduling.js'
+import * as receiptBridge from '../../services/tools/workflowRuntimeStateBridge.js'
 
 installNonLiveSubscriptionMetadataFixture()
+
+test.each(['blocked', 'permit-error', 'registration-error', 'started-error', 'desktop-started-error'] as const)(
+  'development dispatch distinguishes pre-start refusal from registered failure: %s', async scenario => {
+    const keys = ['CC_JIANGXIA_DESKTOP_SERVER_URL', 'CC_JIANGXIA_WORKFLOW_SESSION_ID'] as const
+    const old = keys.map(key => process.env[key])
+    keys.forEach(key => { delete process.env[key] })
+    resetCommandQueue()
+    const f = await fixture()
+    const recorded: string[] = []
+    const progress = spyOn(receiptBridge, 'recordDevelopmentBatchAgentProgressThroughDesktop').mockImplementation(async input => {
+      recorded.push(input.status)
+      if (scenario === 'registration-error' && input.status === 'running') throw new Error('REGISTRATION_SAVE_DENIED')
+      if (scenario === 'desktop-started-error') {
+        f.get().workflow = recordDevelopmentBatchAgentProgress(f.get().workflow, input)
+        return true
+      }
+      return false
+    })
+    const permit = spyOn(scheduling, 'runWithinWorkflowTaskSchedule').mockImplementation(async (_state, _plan, lifecycle, options) => {
+      if (scenario === 'blocked') { await options?.onBlocked?.('Dependency B1::coder is blocked'); return undefined }
+      if (scenario === 'permit-error') throw new Error('PERMIT_REFUSED_BEFORE_START')
+      return lifecycle()
+    })
+    const query = spyOn(queryModule, 'query').mockImplementation(async function* () {
+      throw new Error('FIXTURE_STARTED_WORKER_FAILED')
+      yield createAssistantMessage({ content: 'unreachable' })
+      return { reason: 'completed' as const }
+    })
+    try {
+      const launched = await AgentTool.call({ description: 'Bounded development launch', prompt: 'Implement only B2.', workflow_role: 'coder',
+        subagent_type: 'general-purpose', run_in_background: true,
+        workflow_parallel_plan: { task_id: 'B2', tasks: [{ id: 'B2', depends_on: [], write_scopes: ['src/**'], resource_claims: [], execution_mode: 'write' }] },
+      }, f.context, async () => ({ behavior: 'allow' }) as never, createAssistantMessage({ content: 'Launch bounded work' }))
+      if (!('isAsync' in launched.data) || !launched.data.isAsync) throw new Error('Expected async Agent')
+      await notification()
+      const queue = JSON.stringify(getCommandQueue())
+      expect(f.get().tasks[launched.data.agentId]?.status).toBe('failed')
+      expect(queue).toContain('<status>failed</status>')
+      expect(queue).not.toContain('RECEIPT_MISMATCH')
+      expect(queue).not.toContain('receipt persistence failed')
+      if (scenario.endsWith('started-error')) {
+        expect(recorded).toEqual(['running', 'failed'])
+        expect(f.get().workflow.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots).toEqual(expect.arrayContaining([
+          expect.objectContaining({ batchId: 'B2', workflowRole: 'coder', status: 'failed', agentId: launched.data.agentId }),
+          expect.objectContaining({ batchId: 'B2', workflowRole: 'reviewer', status: 'waiting_dependency' }),
+        ]))
+      } else {
+        expect(recorded).toEqual(scenario === 'registration-error' ? ['running'] : [])
+        expect(f.get().workflow.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots).toEqual([])
+        expect(queue).toContain(scenario === 'blocked' ? 'Dependency B1::coder is blocked' : scenario === 'permit-error' ? 'PERMIT_REFUSED_BEFORE_START' : 'REGISTRATION_SAVE_DENIED')
+      }
+    } finally {
+      query.mockRestore(); permit.mockRestore(); progress.mockRestore(); resetCommandQueue(); resetWorkflowTaskSchedulers()
+      keys.forEach((key, index) => { if (old[index] === undefined) delete process.env[key]; else process.env[key] = old[index] })
+    }
+  }, 60_000,
+)
+
+test('a resumed development attempt rejected before start preserves prior receipts and the dependency error', async () => {
+  const keys = ['CC_JIANGXIA_DESKTOP_SERVER_URL', 'CC_JIANGXIA_WORKFLOW_SESSION_ID'] as const
+  const old = keys.map(key => process.env[key])
+  keys.forEach(key => { delete process.env[key] })
+  resetCommandQueue()
+  const f = await fixture()
+  const query = spyOn(queryModule, 'query').mockImplementation(async function* () {
+    yield createAssistantMessage({ content: '{"readyForReview":false,"blockers":["Awaiting evidence"]}' })
+    return { reason: 'completed' as const }
+  })
+  const transcript = spyOn(storage, 'getAgentTranscript').mockResolvedValue({ messages: [createAssistantMessage({ content: 'Prior incomplete work' })], contentReplacements: [] })
+  const meta = spyOn(storage, 'readAgentMetadata').mockResolvedValue({ agentType: GENERAL_PURPOSE_AGENT.agentType })
+  let permit: ReturnType<typeof spyOn> | undefined
+  try {
+    const launched = await AgentTool.call({ description: 'Managed incomplete B2', prompt: 'Implement B2.', workflow_role: 'coder', subagent_type: 'general-purpose', run_in_background: true,
+      workflow_parallel_plan: { task_id: 'B2', tasks: [{ id: 'B2', depends_on: [], write_scopes: ['src/**'], resource_claims: [], execution_mode: 'write' }] },
+    }, f.context, async () => ({ behavior: 'allow' }) as never, createAssistantMessage({ content: 'Launch' }))
+    if (!('isAsync' in launched.data) || !launched.data.isAsync) throw new Error('Expected async Agent')
+    await notification()
+    const before = JSON.stringify(f.get().workflow.runtimeContract)
+    resetCommandQueue()
+    permit = spyOn(scheduling, 'runWithinWorkflowTaskSchedule').mockImplementation(async (_state, _plan, _lifecycle, options) => {
+      await options?.onBlocked?.('Dependency B1::coder is blocked')
+      return undefined
+    })
+    for await (const _ of runToolUse({ type: 'tool_use', caller: { type: 'direct' }, name: 'SendMessage', id: 'refused-resume', input: { to: launched.data.agentId, summary: 'Retry original work', message: 'Continue B2 only.' } },
+      createAssistantMessage({ content: 'Continue' }), async () => ({ behavior: 'allow' }), f.context)) {}
+    await notification()
+    expect(JSON.stringify(f.get().workflow.runtimeContract)).toBe(before)
+    const queue = JSON.stringify(getCommandQueue())
+    expect(queue).toContain('Dependency B1::coder is blocked')
+    expect(queue).not.toContain('RECEIPT_MISMATCH')
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(f.get().tasks[launched.data.agentId]?.status).toBe('failed')
+  } finally {
+    permit?.mockRestore(); query.mockRestore(); transcript.mockRestore(); meta.mockRestore(); resetCommandQueue(); resetWorkflowTaskSchedulers()
+    keys.forEach((key, index) => { if (old[index] === undefined) delete process.env[key]; else process.env[key] = old[index] })
+  }
+}, 60_000)
 
 async function fixture() {
   const now = new Date().toISOString()
@@ -56,7 +155,7 @@ async function notification() {
   expect(getCommandQueue().length).toBeGreaterThan(0)
 }
 
-test.each(['modern-error', 'aliases-error', 'modern-success', 'paused-final', 'stale', 'missing-owner', 'accepted', 'managed-fork'] as const)(
+test.each(['modern-error', 'aliases-error', 'modern-success', 'modern-desktop-success', 'paused-final', 'stale', 'missing-owner', 'accepted', 'managed-fork'] as const)(
   'real AgentTool -> runToolUse SendMessage -> resume lifecycle preserves authority and receipts: %s', async scenario => {
     const keys = ['CC_JIANGXIA_DESKTOP_SERVER_URL', 'CC_JIANGXIA_WORKFLOW_SESSION_ID'] as const
     const old = keys.map(key => process.env[key])
@@ -70,6 +169,10 @@ test.each(['modern-error', 'aliases-error', 'modern-success', 'paused-final', 's
       calls++
       contracts.push(input.toolUseContext.workflowWorkerContract)
       visibleTools.push(input.toolUseContext.options.tools.map(tool => tool.name))
+      yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0,
+        delta: { type: 'input_json_delta', partial_json: '{"readyForReview":' } } } as never
+      const running = Object.values(f.get().tasks).find(task => task.type === 'local_agent' && task.status === 'running') as LocalAgentTaskState
+      expect(running?.progress?.streamedCharacters).toBe('{"readyForReview":'.length)
       if (calls === 1) yield createAssistantMessage({ content: '{"readyForReview":false,"blockers":["Awaiting authorized diagnosis"]}' })
       else {
         if (scenario === 'paused-final') f.get().workflow.runStatus = 'paused'
@@ -81,6 +184,7 @@ test.each(['modern-error', 'aliases-error', 'modern-success', 'paused-final', 's
     })
     const transcript = spyOn(storage, 'getAgentTranscript').mockResolvedValue({ messages: [createAssistantMessage({ content: 'Prior incomplete work' })], contentReplacements: [] })
     const meta = spyOn(storage, 'readAgentMetadata').mockResolvedValue({ agentType: scenario === 'managed-fork' ? FORK_AGENT.agentType : GENERAL_PURPOSE_AGENT.agentType, description: 'Managed B2 recovery' })
+    let desktopProgress: ReturnType<typeof spyOn> | undefined
     try {
       const launched = await AgentTool.call({ description: 'Managed incomplete B2', prompt: 'Implement B2. Return readyForReview explicitly.', workflow_role: 'coder',
         subagent_type: 'general-purpose', run_in_background: true,
@@ -92,6 +196,10 @@ test.each(['modern-error', 'aliases-error', 'modern-success', 'paused-final', 's
       expect(f.get().tasks[agentId]?.status).toBe('completed')
       expect(f.get().workflow.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots.find(task => task.batchId === 'B2' && task.workflowRole === 'coder')!.status).toBe('blocked')
       resetCommandQueue()
+      if (scenario === 'modern-desktop-success') desktopProgress = spyOn(receiptBridge, 'recordDevelopmentBatchAgentProgressThroughDesktop').mockImplementation(async input => {
+        f.get().workflow = recordDevelopmentBatchAgentProgress(f.get().workflow, input)
+        return true
+      })
       if (scenario === 'stale') f.get().workflow.activePhaseId = 'scenario-review'
       const originalReceipts = f.get().workflow.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots
       if (scenario === 'missing-owner') {
@@ -117,14 +225,14 @@ test.each(['modern-error', 'aliases-error', 'modern-success', 'paused-final', 's
       expect(contracts[1]).toMatchObject({ role: 'coder', batchId: 'B2', sessionId: 'resume-managed-fixture', phaseId: 'delegate-implement', writeScopes: ['src/**'] })
       expect(visibleTools[1]).not.toContain('Skill')
       const receipt = f.get().workflow.runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots.find(task => task.batchId === 'B2' && task.workflowRole === 'coder')!
-      const success = scenario === 'modern-success'
+      const success = scenario.endsWith('success')
       expect(receipt.status).toBe(success ? 'succeeded' : 'failed')
       expect(f.get().tasks[agentId]?.status).toBe(success ? 'completed' : 'failed')
       if (scenario === 'paused-final') expect(f.get().workflow.runStatus).toBe('paused')
       expect(JSON.stringify(getCommandQueue())).toContain(success ? '<status>completed</status>' : '<status>failed</status>')
       if (!success) expect(JSON.stringify(getCommandQueue())).not.toContain('<status>completed</status>')
     } finally {
-      query.mockRestore(); transcript.mockRestore(); meta.mockRestore()
+      desktopProgress?.mockRestore(); query.mockRestore(); transcript.mockRestore(); meta.mockRestore()
       resetCommandQueue(); resetWorkflowTaskSchedulers()
       keys.forEach((key, index) => { if (old[index] === undefined) delete process.env[key]; else process.env[key] = old[index] })
     }

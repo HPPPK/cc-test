@@ -1,7 +1,7 @@
 type LocalRequestInit = RequestInit & { proxy?: string }
 type Dependencies = { fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>; timeoutMs?: number; retry?: boolean }
 
-/** Only for idempotent Expert control acknowledgements, never model/browser requests. */
+/** Only for idempotent Desktop control reads/acknowledgements, never model/browser requests. */
 export async function expertLocalRequest(url: string, init: RequestInit, deps: Dependencies = {}): Promise<Response> {
   const host = new URL(url).hostname
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(host)

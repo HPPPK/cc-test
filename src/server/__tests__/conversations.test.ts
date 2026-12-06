@@ -1252,6 +1252,29 @@ describe('WebSocket Chat Integration', () => {
     expect(messages.some((m) => m.type === 'status' && m.state === 'idle')).toBe(true)
   })
 
+  it('accepts an explicit new user turn after stopping instead of retaining the output fence', async () => {
+    const sessionId = `stop-resume-${crypto.randomUUID()}`
+    const messages: any[] = []
+    const ws = new WebSocket(`${wsUrl}/ws/${sessionId}`)
+    await new Promise<void>((resolve, reject) => {
+      let resumed = false
+      const timer = setTimeout(() => { ws.close(); reject(new Error('Stopped session did not accept a new turn')) }, 20000)
+      ws.onerror = () => { clearTimeout(timer); ws.close(); reject(new Error('Stop/resume websocket failed')) }
+      ws.onmessage = event => {
+        const message = JSON.parse(event.data as string)
+        messages.push(message)
+        if (message.type === 'connected') ws.send(JSON.stringify({ type: 'stop_generation' }))
+        if (!resumed && message.type === 'status' && message.state === 'idle') {
+          resumed = true
+          ws.send(JSON.stringify({ type: 'user_message', content: 'Resume this explicit user turn' }))
+        }
+        if (resumed && message.type === 'message_complete') { clearTimeout(timer); ws.close(); resolve() }
+      }
+    })
+    expect(messages.some(message => message.type === 'content_delta' && message.text)).toBe(true)
+    expect(messages.some(message => message.type === 'message_complete')).toBe(true)
+  }, 25000)
+
   it('should send user_message and receive streamed SDK response', async () => {
     const eventTimeoutMs = 20_000
     const messages: any[] = []

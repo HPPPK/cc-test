@@ -16,3 +16,11 @@ test('skill loading is not proof of installed commands or authorized paid servic
   expect(prompt).toContain('Do not install packages, configure services, or request a search API Key just to perform an ordinary public lookup')
   expect(prompt).toContain('Keep the specialized Skill\'s reporting and source-audit requirements')
 })
+
+test('ordinary broad searches produce a useful sourced overview while workflow scope stays authoritative', async () => {
+  const prompt = await getPrompt(process.cwd())
+  expect(prompt).toContain('a useful sourced overview')
+  expect(prompt).toContain('Do not replace the overview with a request to choose a subtopic')
+  expect(prompt).toContain('current phase scope')
+  expect(prompt).toContain('explicit requests for brevity')
+})

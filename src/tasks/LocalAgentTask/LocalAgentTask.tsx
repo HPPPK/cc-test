@@ -1,5 +1,6 @@
 import { messageKindMetadata, type MessageKindMetadata } from '../../utils/messageKind.js';
-import { getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js';
+import { getIsNonInteractiveSession, getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js';
+import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js';
 import { OUTPUT_FILE_TAG, STATUS_TAG, SUMMARY_TAG, TASK_ID_TAG, TASK_NOTIFICATION_TAG, TOOL_USE_ID_TAG, WORKTREE_BRANCH_TAG, WORKTREE_PATH_TAG, WORKTREE_TAG } from '../../constants/xml.js';
 import { abortSpeculation } from '../../services/PromptSuggestion/speculation.js';
 import type { AppState } from '../../state/AppState.js';
@@ -40,6 +41,8 @@ export type ToolActivity = {
 export type AgentProgress = {
   toolUseCount: number;
   tokenCount: number;
+  /** Actual streamed UTF-16 characters; not tokens, tool execution or a heartbeat. In-memory only. */
+  streamedCharacters?: number;
   lastActivity?: ToolActivity;
   recentActivities?: ToolActivity[];
   summary?: string;
@@ -47,6 +50,7 @@ export type AgentProgress = {
 const MAX_RECENT_ACTIVITIES = 5;
 export type ProgressTracker = {
   toolUseCount: number;
+  streamedCharacters?: number;
   // Track input and output separately to avoid double-counting.
   // input_tokens in Claude API is cumulative per turn (includes all previous context),
   // so we keep the latest value. output_tokens is per-turn, so we sum those.
@@ -103,6 +107,7 @@ export function updateProgressFromMessage(tracker: ProgressTracker, message: Mes
 }
 export function getProgressUpdate(tracker: ProgressTracker): AgentProgress {
   return {
+    ...(tracker.streamedCharacters ? { streamedCharacters: tracker.streamedCharacters } : {}),
     toolUseCount: tracker.toolUseCount,
     tokenCount: getTokenCountFromTracker(tracker),
     lastActivity: tracker.recentActivities.length > 0 ? tracker.recentActivities[tracker.recentActivities.length - 1] : undefined,
@@ -276,9 +281,20 @@ export function enqueueAgentNotification({
 <${STATUS_TAG}>${status}</${STATUS_TAG}>
 <${SUMMARY_TAG}>${summary}</${SUMMARY_TAG}>${resultSection}${usageSection}${worktreeSection}
 </${TASK_NOTIFICATION_TAG}>`;
+  // The UI must close the task even while the parent model is still waiting.
+  // Model delivery keeps its existing authority checks and queue semantics.
+  const taskTerminalSdkEmitted = getIsNonInteractiveSession();
+  if (taskTerminalSdkEmitted) {
+    emitTaskTerminatedSdk(taskId, status === 'killed' ? 'stopped' : status, {
+      toolUseId, summary, outputFile: outputPath, result: finalMessage,
+      usage: usage ? { total_tokens: usage.totalTokens, tool_uses: usage.toolUses, duration_ms: usage.durationMs } : undefined,
+      worktreePath, worktreeBranch,
+    });
+  }
   void enqueueTaskNotificationWithAuthority({
     value: message,
     taskNotificationId: taskId,
+    taskTerminalSdkEmitted,
     mode: 'task-notification'
   }, notificationState!, notificationOwner!);
 }
