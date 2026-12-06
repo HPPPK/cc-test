@@ -2065,6 +2065,8 @@ export const en = {
 
   // ─── Server Status Verbs ──────────────────────────────────────
   'serverVerb.Thinking': 'Thinking',
+  'serverVerb.ModelRequestPreparing': 'Preparing model request, waiting for output',
+  'serverVerb.ModelRequestRetrying': 'Model request failed; SDK retrying under the existing policy (attempt {attempt})',
   'serverVerb.Running': 'Running',
   'serverVerb.Working': 'Working',
   'serverVerb.Creating worktree': 'Creating worktree',

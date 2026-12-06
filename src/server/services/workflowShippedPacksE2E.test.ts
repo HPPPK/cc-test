@@ -11,6 +11,7 @@ import { ZipPackAdapter } from './zipPackAdapter.js'
 import { resetWorkflowTemplateRegistryForTests } from './workflowTemplateRegistryService.js'
 import { recordWorkflowAgentTaskProgress } from './workflowAgentTaskStateService.js'
 import { DEPENDENCY_RISK_REVIEW_GUIDANCE } from './workflowDependencyRiskPolicy.js'
+import { developmentBatchCoverageSource } from './developmentBatchCoverage.js'
 import {
   getWorkflowPhaseDisallowedTools,
   hasWorkflowArtifactWriteCapability,
@@ -60,6 +61,14 @@ const SHIPPED_WORKFLOWS: ShippedWorkflowCase[] = [
     request: '创建一个由宿主统一管理并行实现、审查、失败恢复与独立 QA 的桌面应用。',
   },
 ]
+
+// This fixture exercises workflow protocol, not an invented SaaS domain. Keep
+// the confirmed work-order scope and completion handoff on the same request.
+const DEVELOPMENT_SCOPE_FIXTURE = {
+  mvpFeatures: [SHIPPED_WORKFLOWS[0]!.request],
+  coreUserFlows: ['完整计划 → 分批实现 → 验收验证 → 本地预览。'],
+  acceptanceCriteria: ['每个实现批次先由 Coder 完成，再由 Reviewer 独立通过；保留验收验证和本地预览阶段。'],
+}
 
 const CANONICAL_WORKFLOW_PROTOCOL_TOOLS = [
   'Agent',
@@ -123,7 +132,13 @@ async function createRealWorkflowState(
   })
   const read = await new WorkflowSessionStateService().readState(sessionId)
   if (!read.state) throw new Error(`Workflow state was not written for ${workflow.id}`)
-  return { ...read.state, workflowLanguage: 'zh' }
+  return { ...read.state, workflowLanguage: 'zh',
+    // Canonical accepted scope records below use the fixed July transition
+    // clock. Their run must begin before those records, not at today's date.
+    ...(workflow.id === 'efficient-constrained-dev-debug-workflow-v5' ? {
+      workflowRuns: read.state.workflowRuns?.map(run => ({ ...run, createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z' })),
+    } : {}),
+  }
 }
 
 function runtimeService(): WorkflowRuntimeService {
@@ -146,6 +161,8 @@ function completionFor(
       summary: `${state.activePhaseId} end-to-end handoff`,
       changedFiles: [],
       validation: ['deterministic shipped-pack runtime test'],
+      ...(workflowTemplateId(state) === 'efficient-constrained-dev-debug-workflow-v5' && state.activePhaseId === 'scope-plan'
+        ? DEVELOPMENT_SCOPE_FIXTURE : {}),
     },
     rationale: `${state.activePhaseId} completed in deterministic shipped-pack runtime test.`,
     evidence: [{
@@ -187,6 +204,8 @@ async function ensureDevelopmentDeliveryPlan(state: WorkflowSessionState): Promi
   const runId = run?.id ?? state.activeWorkflowRunId
   if (!workspaceRoot || !runId) throw new Error('Development E2E fixture cannot resolve the active run path')
   const deliveryPlanPath = path.join(workspaceRoot, '.workflow', 'runs', runId, 'delivery-plan.md')
+  const acceptedScope = developmentBatchCoverageSource(state)
+  if (!acceptedScope) throw new Error('Development E2E fixture needs accepted current-run scope facts before planning')
   await fs.mkdir(path.dirname(deliveryPlanPath), { recursive: true })
   await fs.writeFile(deliveryPlanPath, [
     '# Delivery plan',
@@ -201,6 +220,14 @@ async function ensureDevelopmentDeliveryPlan(state: WorkflowSessionState): Promi
         resource_claims: [],
         execution_mode: 'write',
       }],
+      coverage_contract: {
+        version: 1,
+        source: acceptedScope.source,
+        requirements: acceptedScope.requirements.map(fact => ({ ...fact,
+          implementation_batches: fact.kind === 'implementation' ? ['B1'] : [],
+          validation_batches: ['B1'],
+        })),
+      },
     }, null, 2),
     '```',
     '',
@@ -276,6 +303,12 @@ async function prepareManagedWorkflowCompletionFixtures(
   state: WorkflowSessionState,
   sequence: number,
 ): Promise<WorkflowSessionState> {
+  if (workflowTemplateId(state) === 'efficient-constrained-dev-debug-workflow-v5' && state.activePhaseId === 'scope-plan') {
+    const workOrderPath = path.join(state.workspaceRoot!, '.workflow', 'work-order.md')
+    const workOrder = await fs.readFile(workOrderPath, 'utf8')
+    const scope = Object.entries(DEVELOPMENT_SCOPE_FIXTURE).map(([field, facts]) => `## ${field}\n${facts.map(fact => `- ${fact}`).join('\n')}`).join('\n\n')
+    if (!workOrder.includes(scope)) await fs.writeFile(workOrderPath, `${workOrder.trimEnd()}\n\n${scope}\n`)
+  }
   await ensureDevelopmentDeliveryPlan(state)
   return recordImplementationTaskReceipts(state, sequence)
 }

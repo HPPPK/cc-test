@@ -1,6 +1,9 @@
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import picomatch from 'picomatch'
+import { applyEditToFile } from '../../tools/FileEditTool/utils.js'
+import { readFileSyncWithMetadata } from '../../utils/fileRead.js'
+import { hasDevelopmentFinalWorkOrderEditCapability } from './developmentFinalWorkOrderCapability.js'
 import type { WorkflowSessionState } from './workflowTypes.js'
 import { DEPENDENCY_RISK_FINDING_EXAMPLE, DEPENDENCY_RISK_REVIEW_GUIDANCE } from './workflowDependencyRiskPolicy.js'
 
@@ -26,6 +29,7 @@ const CONTROL_TOOLS = new Set(['AskUserQuestion', 'request_workflow_route', 'sub
 const WORKER_AUTHORITY_TOOLS = new Set(['Agent', 'Task', 'AskUserQuestion', 'request_workflow_route', 'submit_phase_completion'])
 const FILE_MUTATIONS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const REVIEW_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'TodoWrite', 'Skill'])
+const MANAGED_VALIDATION_OUTPUT_GUIDANCE = 'WorkflowBrowser-generated screenshots and validation receipts in its managed .workflow/validation cache are regenerable tool outputs, not direct product edits outside a Batch write scope. Their existence alone is not a scope violation or a blocker. This does not authorize Write/Edit/Bash changes to that cache or expand product write scopes. Inspect the actual tool receipt and retain its evidence.'
 const PHASE_ROLES: Record<string, string[]> = {
   'delegate-implement': ['coder', 'reviewer', 'qa', 'debug'],
   'stradn-delivery': ['coder', 'reviewer', 'qa', 'debug'],
@@ -44,8 +48,14 @@ export function developmentHostManagedPreviewRequired(state: WorkflowSessionStat
 /** Instructions and dispatch validation share this role/tool policy. */
 export function developmentExecutionCapabilityPrompt(state: WorkflowSessionState): string {
   if (!isDevelopmentManagedWorkflowId(templateId(state))) return ''
-  if (state.activePhaseId === 'finish-memory' && phaseForbids(state, 'duplicate-finish-confirmation')) {
-    return 'Final phase: ask at most one next-action question when that decision is still missing. Reuse an accepted finish choice. Do not ask a second conversational close confirmation; submit completion and leave the final user confirmation to the workflow Finish control.'
+  if (state.activePhaseId === 'finish-memory') {
+    return [
+      'Final work order: Read the current .workflow/work-order.md before updating it. Copy the original body verbatim, line for line in its original order, including historical plans and evidence limits; do not paraphrase, correct wording or replace stale facts in place. Append a new final outcome/follow-up section that supersedes historical facts explicitly. On WORKFLOW_WORK_ORDER_CONTEXT_LOSS, restore the exact reported original line and all remaining original body lines.',
+      hasDevelopmentFinalWorkOrderEditCapability(state)
+        ? 'Prefer exact Edit with a unique unchanged ending anchor to append the final section; update initial header lifecycle metadata with separate small exact Edits. This avoids retranscribing the document. If Write is available in the actual tool pool, it may write only the complete preserved document. Both operations enforce the same original-body preservation check. Other artifacts still require their allowed Write capability; if Write is unavailable, report that concrete limitation rather than expanding Edit beyond the work order. After a rejected full rewrite, Read the current file and use a small append Edit.'
+        : 'Use Write for the complete preserved document, updating only initial header lifecycle metadata and appending the final section. This template does not grant an incremental Edit capability.',
+      ...(phaseForbids(state, 'duplicate-finish-confirmation') ? ['Final phase: ask at most one next-action question when that decision is still missing. Reuse an accepted finish choice. Do not ask a second conversational close confirmation; submit completion and leave the final user confirmation to the workflow Finish control.'] : []),
+    ].join('\n')
   }
   const phaseId = state.activePhaseId === 'delivery-plan' ? 'delegate-implement' : state.activePhaseId ?? ''
   const roles = PHASE_ROLES[phaseId]
@@ -54,11 +64,12 @@ export function developmentExecutionCapabilityPrompt(state: WorkflowSessionState
     `Runtime role policy for ${phaseId}: ${roles.join(', ')}.`,
     'Each Agent call in this phase must set workflow_role to one of these declared roles.',
     `Reviewer tools: ${[...REVIEW_TOOLS].filter(tool => developmentWorkerToolAllowed(tool, 'reviewer', state)).join(', ')}. Reviewer cannot run Bash, PowerShell or browser actions; assign executable validation to Coder or QA and have Reviewer inspect its evidence.`,
-    'Every delivery-plan DAG Batch, including execution_mode=read-only, has a Coder attempt followed by Reviewer. Read-only means evidence/check work without product edits; it does not create a Reviewer-only Batch.',
+    'Every delivery-plan DAG Batch, including execution_mode="read", has a Coder attempt followed by Reviewer. The execution_mode enum is exactly "read" or "write". Read-only means evidence/check work without product edits; it does not create a Reviewer-only Batch.',
     'QA/Debug are supporting validation/investigation tasks; omit workflow_parallel_plan. Coder/Reviewer follow the full recorded plan and the runtime background-dispatch contract below. Never dispatch a dependent Batch before its prerequisites pass.',
     'Start App / Stop App are desktop UI controls, not callable Agent tools. Coder and QA cannot invoke them. Keep real host-origin start/stop receipts and host preview feedback in the existing local-preview phase. Do not make host Start/Stop receipts an exit condition of a Stage 4 Batch; plan its executable local HTML interaction checks with the declared WorkflowBrowser instead. User authorization to use the desktop preview does not add a missing tool to an Agent. Preserve the later host-preview checks; isolated browser observations do not prove the real host origin or process lifecycle.',
     ...(developmentHostManagedPreviewRequired(state) ? ['Host-managed preview: use the desktop Start App / Stop App controls as the only preview process owner. The Leader has no Bash/PowerShell in this phase. Ask the user to start the host preview, observe its real URL and report feedback once. Plain index.html needs no dependencies or Python. If the host control is unavailable, record that concrete blocker rather than launching another server. Debug may use bounded diagnostic commands for a reported issue, and returns findings without repairs.'] : []),
     'When declared, use WorkflowBrowser for workspace HTML interaction checks; it uses isolated managed Chromium and returns screenshots, action observations and errors. Public-web Playwright cannot access localhost or file URLs. Do not recreate CDP/Edge scripts or request external computer-use access for a local HTML scenario supported by WorkflowBrowser.',
+    MANAGED_VALIDATION_OUTPUT_GUIDANCE,
     WORKFLOW_BROWSER_STORAGE_GUIDANCE,
     'On WORKFLOW_TASK_WAIT_STALLED, preserve the batch and logs. Do not repeat unchanged waits, poll the same file indefinitely or launch a duplicate worker; report the concrete blocker and offer explicit retry or pause.',
   ].join('\n')
@@ -108,6 +119,7 @@ export function developmentWorkerContractPrompt(worker: DevelopmentWorkerContrac
     ...(canonicalImplementation
       && (worker.role === 'coder' || worker.role === 'reviewer') ? [DEVELOPMENT_BATCH_COMPLETION_ORDER, DEPENDENCY_RISK_REVIEW_GUIDANCE, `Dependency finding shape (replace example values with verified facts): ${DEPENDENCY_RISK_FINDING_EXAMPLE}`] : []),
     'Only the Leader can ask the user, delegate, submit phase completion, or route a phase. Return blockers to the Leader.',
+    MANAGED_VALIDATION_OUTPUT_GUIDANCE,
     'This is an assigned evidence/implementation lane, not a new independent workflow. Follow the already supplied role and method references within this assignment. Do not start an independent workflow that requires its own user confirmation, session, handoff files, or delegation. If a reference describes those Leader duties, keep them with the Leader and continue the permitted investigation or implementation directly.',
     worker.role === 'reviewer'
       ? `Review files and recorded evidence only. Shell tools are unavailable. Use Coder-provided commands, results and recorded evidence together with source and test reads; identify their source and check they cover this batch. Do not treat unavailable shell access itself as a code defect or require repeating already evidenced checks. If a promised check lacks sufficient evidence, identify the exact missing validation and return it to the Leader for an authorized runner; do not invent a source-code repair or pass unverified behavior.\n${DEVELOPMENT_REVIEWER_RESULT_GUIDANCE}`
@@ -173,6 +185,71 @@ export function developmentArtifactWriteAllowed(workspaceRoot: string, file: unk
   return fileWithinScope(file, { sessionId: '', phaseId: '', role: 'coder', workspaceRoot, writeScopes: ['.workflow/**'] })
 }
 
+function finalWorkOrderViolation(toolName: string, input: Record<string, unknown>, state: WorkflowSessionState): string | null {
+  if (state.activePhaseId !== 'finish-memory' || !FILE_MUTATIONS.has(toolName) || !state.workspaceRoot || typeof input.file_path !== 'string') return null
+  const target = path.resolve(state.workspaceRoot, input.file_path)
+  const expected = path.resolve(state.workspaceRoot, '.workflow/work-order.md')
+  const identity = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value
+  if (identity(canonicalPath(target) ?? target) !== identity(canonicalPath(expected) ?? expected)
+    || (toolName === 'Edit' && !developmentArtifactWriteAllowed(state.workspaceRoot, target))) {
+    return toolName === 'Edit'
+      ? 'WORKFLOW_WORK_ORDER_EDIT_SCOPE: Final-stage Edit is limited to the current workspace .workflow/work-order.md. Use Write for other allowed workflow artifacts; production files remain protected. No file was modified.'
+      : null
+  }
+  if (toolName !== 'Write' && toolName !== 'Edit') {
+    return 'WORKFLOW_WORK_ORDER_CONTEXT_LOSS: Read the existing work-order.md, use a small exact Edit to append the final outcome or update header lifecycle metadata, or Write the complete preserved document. No file was modified.'
+  }
+  let existing: string
+  try { existing = readFileSyncWithMetadata(target).content } catch {
+    return 'WORKFLOW_WORK_ORDER_CONTEXT_UNAVAILABLE: The accepted work-order.md could not be read. Restore or locate the accepted work order before finalizing; do not replace missing context with a summary. No file was modified.'
+  }
+  let content: string
+  if (toolName === 'Edit') {
+    const old = input.old_string
+    const next = input.new_string
+    if (typeof old !== 'string' || !old || typeof next !== 'string'
+      || (input.replace_all !== undefined && typeof input.replace_all !== 'boolean')
+      || !existing.includes(old) || (input.replace_all !== true && existing.split(old).length !== 2)) {
+      return 'WORKFLOW_WORK_ORDER_CONTEXT_LOSS: Final work-order Edit requires an exact, nonempty, unique old_string copied from the latest Read (or explicit replace_all). Use the unchanged ending as the anchor for appending; do not replace the accepted body. No file was modified.'
+    }
+    // Reuse the real Edit tool's literal replacement and deletion semantics.
+    // Exact matches avoid its quote-normalization fallback; normal freshness
+    // and permission validation still run in FileEditTool before disk mutation.
+    content = applyEditToFile(existing, old, next, input.replace_all === true)
+  } else {
+    if (typeof input.content !== 'string') return 'WORKFLOW_WORK_ORDER_CONTEXT_LOSS: Write requires the complete preserved work-order content. No file was modified.'
+    content = input.content
+  }
+  const meaningful = (value: string) => {
+    let header = true
+    let hasTitle = false
+    let fence: string | undefined
+    return value.replaceAll('\r\n', '\n').split('\n').map((text, index) => ({ text, line: index + 1 })).filter(({ text: line }) => {
+      const marker = line.trim().match(/^(`{3,}|~{3,})/)
+      if (marker) {
+        if (!fence) fence = marker[1]![0]
+        else if (marker[1]![0] === fence) fence = undefined
+        return true
+      }
+      const heading = !fence && line.match(/^\s*(#+)\s/)
+      if (heading) {
+        if (hasTitle || heading[1]!.length > 1) header = false
+        hasTitle = true
+      }
+      const lifecycle = header && !fence && /^\s*(?:[-*]\s+)?(?:status|currentPhaseId|finalStatus|followUpSuggestions|updatedAt|阶段状态|当前阶段目标|当前阶段边界)\s*[:：]/.test(line)
+      return Boolean(line.trim()) && !lifecycle
+    })
+  }
+  const proposed = meaningful(content).map(line => line.text)
+  let cursor = 0
+  for (const line of meaningful(existing)) {
+    while (cursor < proposed.length && proposed[cursor] !== line.text) cursor++
+    if (cursor === proposed.length) return `WORKFLOW_WORK_ORDER_CONTEXT_LOSS: Missing, altered or reordered original line ${line.line}: ${JSON.stringify(line.text.slice(0, 240))}. Copy the original body verbatim in order, including historical facts; update only initial header lifecycle metadata and append a new final outcome instead of rewriting accepted sections. Read the current file to restore this line and all remaining original lines. No file was modified.`
+    cursor++
+  }
+  return null
+}
+
 /** Validates actual execution, independently of what the model was shown. */
 export function developmentToolCallViolation(
   toolName: string,
@@ -210,6 +287,10 @@ export function developmentToolCallViolation(
   if (parsedInput) {
     const discarded = discardedFields(input, parsedInput)
     if (discarded.length) return `WORKFLOW_TOOL_FIELDS_INVALID: Remove unsupported fields: ${discarded.join(', ')}. Reissue this tool with its declared schema; no tool was executed.`
+  }
+  if (!worker && state) {
+    const finalOrderError = finalWorkOrderViolation(toolName, input, state)
+    if (finalOrderError) return finalOrderError
   }
   if (toolName === 'Skill' && !developmentWorkerToolAllowed(toolName, worker?.role ?? 'coder', worker ? state : undefined)) {
     return 'WORKFLOW_WORKER_SKILL_BOUNDARY: This default development Stage 4 worker is already executing its Leader-authorized assignment. Do not start a nested Skill workflow or request another confirmation/session. Use the already supplied method references and permitted file tools to continue this same task directly; return actual blockers to the Leader. No Skill was invoked.'

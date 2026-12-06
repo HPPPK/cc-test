@@ -19,10 +19,10 @@ import { runWithAgentContext } from '../../utils/agentContext.js';
 import { recordDevelopmentBatchAgentProgressThroughDesktop, recordWorkflowAgentTaskProgressThroughDesktop, resolveWorkflowRuntimeState } from '../../services/tools/workflowRuntimeStateBridge.js';
 import { recordDevelopmentBatchAgentProgress } from '../../server/services/workflowDevelopmentBatchAgentProgress.js';
 import { isManagedWorkflowAgentImplementationPhase, recordWorkflowAgentTaskProgress, type WorkflowAgentTaskProgressInput } from '../../server/services/workflowAgentTaskStateService.js';
-import { isDevelopmentImplementationPhase, validateDevelopmentBatchPlanForState, type DevelopmentBatchAgentProgressInput, type DevelopmentBatchAgentRole, type DevelopmentReviewerOutcome } from '../../server/services/workflowDevelopmentBatchAgentPolicy.js';
+import { developmentBatchCoveragePrompt, isDevelopmentImplementationPhase, validateDevelopmentBatchPlanForState, type DevelopmentBatchAgentProgressInput, type DevelopmentBatchAgentRole, type DevelopmentReviewerOutcome } from '../../server/services/workflowDevelopmentBatchAgentPolicy.js';
 import { validateReviewerFinalMessage } from './reviewerResultValidation.js';
 import { validateCoderFinalMessage } from './coderResultValidation.js';
-import { buildWorkflowReviewerEvidence } from './workflowReviewerEvidence.js';
+import { buildWorkflowRepairEvidence, buildWorkflowReviewerEvidence } from './workflowReviewerEvidence.js';
 import { isAgentSwarmsEnabled } from '../../utils/agentSwarmsEnabled.js';
 import { getCwd, runWithCwdOverride } from '../../utils/cwd.js';
 import { logForDebugging } from '../../utils/debug.js';
@@ -1016,10 +1016,15 @@ export const AgentTool = buildTool({
 
       const runAsyncAgentInPreparedDirectory = () => wrapWithCwd(
         async () => {
-          if (developmentBatchRole === 'reviewer' && workflowTaskPlan) {
+          if (developmentBatchRole && workflowTaskPlan) {
             const current = await resolveWorkflowRuntimeState((toolUseContext.getAppState() as { workflow?: unknown }).workflow);
             if (current.source === 'desktop-unavailable' || !current.state) throw new Error('WORKFLOW_REVIEW_EVIDENCE_UNAVAILABLE: Current workflow authority could not be loaded.');
-            promptMessages.push(createRuntimeUserMessage({ content: await buildWorkflowReviewerEvidence(current.state, workflowTaskPlan.taskId) }));
+            const coverage = developmentBatchCoveragePrompt(current.state, workflowTaskPlan.taskId, developmentBatchRole);
+            if (coverage) promptMessages.push(createRuntimeUserMessage({ content: coverage }));
+            const evidence = developmentBatchRole === 'reviewer'
+              ? await buildWorkflowReviewerEvidence(current.state, workflowTaskPlan.taskId)
+              : await buildWorkflowRepairEvidence(current.state, workflowTaskPlan.taskId);
+            if (evidence) promptMessages.push(createRuntimeUserMessage({ content: evidence }));
           }
           await recordWorkflowTaskProgress('running');
           const outcome = await runAsyncAgentLifecycle({

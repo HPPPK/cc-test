@@ -1,5 +1,7 @@
 # Project Learning Index
 
+- Accepted features lack an implementer, repair evidence gets lost, or final delivery describes only the last edit: [responsibility, evidence and request-status consistency](./learn-2026-12-07-acceptance-handoff-consistency.md). Bind accepted prose to real write/validation owners, carry bounded browser and failed-review evidence through spawn/resume, preserve detailed work orders, and distinguish observed model waits from a proven upstream root cause.
+
 - Clean Linux native check cannot find a freshly staged sidecar, or cleanup races Cargo: [check-only Tauri resource overlay and awaited cleanup](./learn-2026-12-06-native-check-resource-overlay.md).
 
 - Scope approval accepted but scheduler rejected a read-only Batch with new write scopes: [read-only approval and plan validation invariant](./learn-2026-12-06-readonly-scope-approval.md). Reject before approval and revalidate old pending confirmations; preserve the scheduler guard, avoid implicit mode changes, and use formal Stage 3 replanning for structural repair.

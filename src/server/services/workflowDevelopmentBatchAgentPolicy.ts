@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { assessDependencyRisk, type DependencyRiskContext } from './workflowDependencyRiskPolicy.js'
+import { DEVELOPMENT_SCOPE_FACTS_PROMPT, developmentBatchCoverageStagePrompt, renderDevelopmentBatchCoveragePrompt, validateDevelopmentBatchCoverage } from './developmentBatchCoverage.js'
 import { developmentArtifactWriteAllowed } from './developmentToolExecutionPolicy.js'
 import { readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -69,6 +70,7 @@ export type DevelopmentBatchPlanParseResult = {
   plan: DevelopmentBatchPlanTask[] | null
   issues: string[]
   workspaceMode?: 'existing-project' | 'blank-create'
+  coverageContract?: unknown
 }
 
 export type DevelopmentDeliveryPlanPreparation = DevelopmentBatchPlanParseResult & {
@@ -255,7 +257,7 @@ export function parseDevelopmentBatchPlanDocument(content: string): DevelopmentB
       }
       const plan = taskResults.map((result) => result.task).filter((task): task is DevelopmentBatchPlanTask => Boolean(task))
       if (!issues.length) issues.push(...validateDevelopmentBatchPlanTasks(plan))
-      if (!issues.length) return { plan, issues: [], ...(workspaceMode ? { workspaceMode } : {}) }
+      if (!issues.length) return { plan, issues: [], ...(workspaceMode ? { workspaceMode } : {}), ...(Object.hasOwn(container, 'coverage_contract') ? { coverageContract: container.coverage_contract } : {}) }
       structuredIssues = issues
     } catch {}
   }
@@ -346,6 +348,12 @@ function developmentDeliveryPlanArtifacts(state: WorkflowSessionState) {
   )
 }
 
+export function developmentBatchCoveragePrompt(state: WorkflowSessionState, batchId: string, role: DevelopmentBatchAgentRole): string {
+  const artifact = developmentDeliveryPlanArtifacts(state)[0]
+  const parsed = typeof artifact?.content === 'string' ? parseDevelopmentBatchPlanDocument(artifact.content) : null
+  return renderDevelopmentBatchCoveragePrompt(state, batchId, role, parsed)
+}
+
 function developmentDeliveryPlanDiskCandidates(state: WorkflowSessionState): string[] {
   const run = activeRun(state)
   const workspaceRoot = run?.workspaceRoot ?? state.workspaceRoot
@@ -385,6 +393,7 @@ async function atomicWriteDevelopmentPlan(filePath: string, content: string): Pr
 
 export function developmentBatchHandoffPrompt(state: WorkflowSessionState): string {
   if (!isDevelopmentWorkflow(state)) return ''
+  if (state.activePhaseId === 'scope-plan') return DEVELOPMENT_SCOPE_FACTS_PROMPT
   const run = activeRun(state)
   const runId = run?.id ?? state.activeWorkflowRunId
   if (!isSafeRunId(runId)) return ''
@@ -413,6 +422,7 @@ export function developmentBatchHandoffPrompt(state: WorkflowSessionState): stri
       '}',
       '```',
       'Every dependency must reference an existing Batch. Shared write scopes or resources must be ordered by depends_on. Stage 3 completion is rejected here, before user confirmation, if this contract is missing or inconsistent.',
+      developmentBatchCoverageStagePrompt(state),
     ].join('\n')
   }
 
@@ -462,6 +472,10 @@ export async function prepareDevelopmentDeliveryPlanHandoff(
   const parsed = parseDevelopmentBatchPlanDocument(resolved.content)
   if (!parsed.plan || parsed.issues.length) {
     return { state, plan: null, issues: parsed.issues, canonicalPath, sourcePath: resolved.sourcePath }
+  }
+  const coverageIssues = validateDevelopmentBatchCoverage(state, parsed.plan, parsed.coverageContract)
+  if (coverageIssues.length) {
+    return { state, plan: null, issues: coverageIssues, canonicalPath, sourcePath: resolved.sourcePath }
   }
   const workspaceInspection = inspectDevelopmentWorkspace(state)
   const hasWriteBatch = parsed.plan.some((task) => task.executionMode === 'write')

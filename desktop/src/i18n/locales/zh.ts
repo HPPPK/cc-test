@@ -2067,6 +2067,8 @@ export const zh: Record<TranslationKey, string> = {
 
   // ─── Server Status Verbs ──────────────────────────────────────
   'serverVerb.Thinking': '思考中',
+  'serverVerb.ModelRequestPreparing': '准备模型请求，等待模型输出',
+  'serverVerb.ModelRequestRetrying': '模型请求失败，SDK 正在按原策略重试（第 {attempt} 次）',
   'serverVerb.Running': '运行中',
   'serverVerb.Working': '处理中',
   'serverVerb.Creating worktree': '正在创建工作树',

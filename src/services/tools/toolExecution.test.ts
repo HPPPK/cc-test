@@ -602,6 +602,41 @@ describe('runToolUse file edit recovery', () => {
     expect(JSON.stringify(messages)).not.toContain('Complete or route')
   })
 
+  test('final work-order incremental Edit preserves the body through real tool execution', async () => {
+    const filePath = path.join(tmpDir, '.workflow', 'work-order.md')
+    await fs.mkdir(path.dirname(filePath), { recursive: true })
+    const original = '# Work Order\nstatus: active\n\n## Accepted scope\n- Keep the complete accepted requirement.\n'
+    await fs.writeFile(filePath, original)
+    const context = createContext()
+    const app = context.getAppState()
+    context.getAppState = () => ({ ...app, workflow: {
+      mode: 'workflow', sessionId: 'final-work-order-edit-fixture', workspaceRoot: tmpDir,
+      status: 'running', workflowStatus: 'running', runStatus: 'active', activePhaseId: 'finish-memory',
+      templateIdentity: { id: 'efficient-constrained-dev-debug-workflow-v5', source: 'user', version: '1' },
+      templateSnapshot: {
+        schemaVersion: 1, id: 'efficient-constrained-dev-debug-workflow-v5', source: 'user', version: '1',
+        displayName: 'Final work order fixture', description: 'test', phases: [{
+          id: 'finish-memory', label: 'Finish', instructions: 'Preserve scope and append outcome.', requestedModel: null,
+          skillDeclarations: [], requiredArtifacts: [], completionCriteria: [], transitionAuthority: 'user-confirmation',
+          toolPolicy: { allowedTools: ['Read', 'workflow_artifact_write'], disallowedTools: [] },
+        }],
+      },
+    } })
+    await runSingleToolUse({ type: 'tool_use', id: 'read-final-work-order', name: 'Read', input: { file_path: filePath } } as ToolUseBlock, context)
+    const anchor = '- Keep the complete accepted requirement.\n'
+    const addition = '\n## Final outcome\nPassed $1 and $& checks.\n'
+    const messages = await runSingleToolUse({ type: 'tool_use', id: 'append-final-work-order', name: 'Edit', input: {
+      file_path: filePath, old_string: anchor, new_string: anchor + addition,
+    } } as ToolUseBlock, context)
+    expect(JSON.stringify(messages)).not.toContain('WORKFLOW_TOOL_FORBIDDEN')
+    expect(await fs.readFile(filePath, 'utf8')).toBe(original + addition)
+    const denied = await runSingleToolUse({ type: 'tool_use', id: 'rewrite-final-scope', name: 'Edit', input: {
+      file_path: filePath, old_string: anchor, new_string: '- Rewrite the accepted requirement.\n',
+    } } as ToolUseBlock, context)
+    expect(JSON.stringify(denied)).toContain('WORKFLOW_WORK_ORDER_CONTEXT_LOSS')
+    expect(await fs.readFile(filePath, 'utf8')).toBe(original + addition)
+  })
+
   test('blocks default development Stage 4 Leader production writes before tool execution', async () => {
     const originalServerUrl = process.env.CC_JIANGXIA_DESKTOP_SERVER_URL
     const originalWorkflowSessionId = process.env.CC_JIANGXIA_WORKFLOW_SESSION_ID

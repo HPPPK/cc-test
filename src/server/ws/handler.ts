@@ -15,6 +15,7 @@ import { PROTOTYPE_PREVIEW_TOOL, parsePrototypePreviewReceipt, imageMatchesPrevi
 import { validatePrototypePreviewFiles } from '../services/prototypePreviewEvidence.js'
 import type { ServerWebSocket } from 'bun'
 import type { ClientMessage, ServerMessage } from './events.js'
+import { translateModelRequestProgress } from './modelRequestProgress.js'
 import { workflowTimelineService } from '../services/workflowTimelineService.js'
 import { ClientOutbox } from './clientOutbox.js'
 import * as os from 'node:os'
@@ -33,6 +34,7 @@ import { expertResearchAutoContinueService, buildResearchReviewContinuationInstr
 import { ExpertSessionService } from '../services/expertSessionService.js'
 import { recordExpertIntakeQuestion, recordExpertIntakeAnswer, getPendingExpertIntakeQuestion } from '../services/expertResearchIntakeService.js'
 import { sessionService } from '../services/sessionService.js'
+import { buildOrdinaryQuestionCoalescedDenial, getOrdinaryQuestionReplay, ordinaryQuestionFingerprint, restoreQuestionAnswerInput, sameOrdinaryQuestionDecisionRound } from '../services/ordinaryQuestionReplay.js'
 import type { ExpertResearchArtifactPolicy } from '../services/expertResearchArtifactPolicyService.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import { SettingsService } from '../services/settingsService.js'
@@ -1359,6 +1361,26 @@ function acknowledgeAcceptedPermissionResponse(ws: ServerWebSocket<WebSocketData
   if (!sendToSession(ws.data.sessionId, acknowledgement)) sendMessage(ws, acknowledgement)
 }
 
+async function resumeChatAfterQuestionAnswer(sessionId: string): Promise<void> {
+  const blocked = () => sessionStopRequested.has(sessionId)
+    || !conversationService.hasSession(sessionId)
+    || getSessionChatState(sessionId) !== 'permission_pending'
+    || conversationService.getPendingPermissionRequests(sessionId).length > 0
+    || Boolean(expertHumanVerificationService.getPendingRequest(sessionId))
+    || computerUseApprovalService.hasPendingRequest(sessionId)
+  if (blocked()) return
+  try {
+    const read = await workflowSessionStateService.readState(sessionId)
+    // A question answer is never permission to resume a paused/stopped phase
+    // or to bypass the user's separate stage-completion confirmation.
+    if (read.exists && (!read.state || !isWorkflowSessionState(read.state) || read.state.runStatus !== 'active'
+      || read.state.pendingConfirmation || ['pending-confirmation', 'completed', 'cancelled', 'failed'].includes(read.state.workflowStatus ?? ''))) return
+    if (!blocked()) broadcastServerMessageToSession(sessionId, { type: 'status', state: 'thinking' })
+  } catch {
+    // If execution guards cannot be read, retain the conservative wait state.
+  }
+}
+
 async function handlePermissionResponse(
   ws: ServerWebSocket<WebSocketData>,
   message: Extract<ClientMessage, { type: 'permission_response' }>
@@ -1418,6 +1440,9 @@ async function handlePermissionResponse(
   }
   const pendingAskUserQuestion = conversationService.getPendingPermissionRequests(sessionId)
     .find((request) => request.requestId === message.requestId && request.toolName === 'AskUserQuestion')
+  if (pendingAskUserQuestion) message = { ...message,
+    updatedInput: restoreQuestionAnswerInput(pendingAskUserQuestion.input, message.updatedInput) as Record<string, unknown> | undefined,
+  }
   const intakeQuestion = await getPendingExpertIntakeQuestion(sessionId)
   if (intakeQuestion?.requestId === message.requestId) {
     await enqueueWorkflowSessionTransition(sessionId, async () => {
@@ -1538,7 +1563,10 @@ async function handlePermissionResponse(
     sendMessage(ws, { type: 'status', state: 'idle' })
     return
   }
-  if (delivered) acknowledgeAcceptedPermissionResponse(ws, message.requestId)
+  if (delivered) {
+    if (pendingAskUserQuestion && askUserQuestionAnswer) await resumeChatAfterQuestionAnswer(sessionId)
+    acknowledgeAcceptedPermissionResponse(ws, message.requestId)
+  }
   else sendMessage(ws, { type: 'permission_response_ack', requestId: message.requestId, status: 'accepted' })
   console.log(`[WS] Permission response for ${message.requestId}: ${message.allowed}`)
 }
@@ -1631,6 +1659,55 @@ async function appendWorkflowStateMetadata(
   })
 }
 
+async function recordOrdinaryAskUserQuestion(
+  sessionId: string,
+  request: Extract<ServerMessage, { type: 'permission_request' }>,
+): Promise<Extract<ServerMessage, { type: 'permission_request' }> | null> {
+  let replay: ReturnType<typeof getOrdinaryQuestionReplay>
+  try {
+    // Expert intake and research delivery have separate host-owned decisions.
+    const expert = (await sessionService.getSession(sessionId))?.expert ?? await expertRuntimeSessionStore.get(sessionId)
+    if (expert?.mode === 'expert') return request
+    const fingerprint = ordinaryQuestionFingerprint(request.input)
+    const existing = fingerprint && conversationService.getPendingPermissionRequests(sessionId).find(pending =>
+      pending.requestId !== request.requestId && pending.toolName === 'AskUserQuestion'
+      && ordinaryQuestionFingerprint(pending.input) === fingerprint
+      && sameOrdinaryQuestionDecisionRound(pending.input, request.input))
+    if (existing) {
+      let delivered = false
+      try {
+        delivered = conversationService.respondToPermission(sessionId, request.requestId, false, undefined, undefined,
+          buildOrdinaryQuestionCoalescedDenial(request, existing)
+            ?? 'This decision already has an unanswered card. Wait for the existing AskUserQuestion request instead of asking it again.')
+      } catch (error) {
+        console.warn('[WS] Host-coalesced question response could not be delivered:', error)
+      }
+      if (!delivered) {
+        broadcastServerMessageToSession(sessionId, { type: 'error', code: 'QUESTION_COALESCING_DELIVERY_FAILED', retryable: true,
+          message: 'The duplicate-question response could not be delivered. The original question was not answered or replaced. Reconnect or restart the current task before continuing; no answer has been accepted.' })
+        return null
+      }
+      return { type: 'permission_request', ...existing }
+    }
+    replay = getOrdinaryQuestionReplay(request.input, await sessionService.getSessionRuntimeMessages(sessionId), request.toolUseId)
+  } catch (error) {
+    // Missing or unreadable history is not evidence of a saved user decision.
+    console.warn('[WS] Ordinary question history unavailable; preserving the question card:', error)
+    return request
+  }
+  if (replay.kind === 'ask') return request
+  if (replay.kind === 'invalid_reask') {
+    conversationService.respondToPermission(sessionId, request.requestId, false, undefined, undefined, replay.message)
+    broadcastServerMessageToSession(sessionId, { type: 'error', code: 'QUESTION_REASK_INVALID', message: replay.message })
+    return null
+  }
+  const delivered = conversationService.respondToPermission(sessionId, request.requestId, true, undefined,
+    { ...(request.input as Record<string, unknown>), answers: replay.answers })
+  if (!delivered) broadcastServerMessageToSession(sessionId, { type: 'error', code: 'QUESTION_REPLAY_DELIVERY_FAILED',
+    message: 'The saved answer could not be delivered to the CLI. Reconnect or retry the current task; the original decision remains in history.' })
+  return null
+}
+
 async function recordWorkflowAskUserQuestion(
   sessionId: string,
   request: Extract<ServerMessage, { type: 'permission_request' }>,
@@ -1673,7 +1750,8 @@ async function recordWorkflowAskUserQuestion(
   }
 
   const stateRead = await workflowSessionStateService.readState(sessionId)
-  if (!stateRead.exists || !stateRead.state || !isWorkflowSessionState(stateRead.state)) return request
+  if (!stateRead.exists) return recordOrdinaryAskUserQuestion(sessionId, request)
+  if (!stateRead.state || !isWorkflowSessionState(stateRead.state)) return request
 
   // Re-emission of the same transport request must not deny the original
   // pending call. Restore its one card before the new-question policy runs.
@@ -5686,6 +5764,8 @@ function translateCliMessageInternal(cliMsg: any, sessionId: string): ServerMess
     case 'system': {
       // Distinguish system subtypes
       const subtype = cliMsg.subtype
+      const requestProgress = translateModelRequestProgress(cliMsg)
+      if (requestProgress) return requestProgress
       if (subtype === 'init') {
         // CLI 鍒濆鍖栧畬鎴?鈥?缂撳瓨 slash commands 骞跺彂閫佹ā鍨嬩俊鎭?        // NOTE: Do NOT send status:idle here 鈥?the CLI init fires while
         // processing the first user message, and sending idle would reset
@@ -5849,6 +5929,12 @@ function syncSessionChatStateFromMessage(sessionId: string, message: ServerMessa
     return
   }
   if (message.type === 'status') {
+    if (message.modelRequest && (conversationService.getPendingPermissionRequests(sessionId).length
+      || computerUseApprovalService.hasPendingRequest(sessionId)
+      || expertHumanVerificationService.getPendingRequest(sessionId))) {
+      setSessionChatState(sessionId, 'permission_pending')
+      return
+    }
     setSessionChatState(sessionId, message.state)
     return
   }

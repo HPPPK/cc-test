@@ -124,7 +124,7 @@ const actionSchema = z.strictObject({
 
 const inputSchema = z.strictObject({
   actions: z.array(actionSchema).max(64).describe('The explicit real-browser actions to perform, in order. Do not describe research goals here: use navigate, fill, click, press, wait, scroll, extract, and screenshot actions. An empty list is valid only with verification_resolution=record_evidence_gap.'),
-  visible: z.boolean().optional().default(true).describe('Ordinary calls without a host-managed presentation default to a visible Chromium window (true). Managed public research follows the host background presentation; this flag does not foreground the window or steal focus.'),
+  visible: z.boolean().optional().default(true).describe('Ordinary headed calls default to assistable_background: Chromium stays available but starts minimized. Explicit false uses headless mode unless a host presentation requires a headed browser. Explicit host presentation remains authoritative; true does not foreground the window or steal focus.'),
   slow_mo_ms: z.number().int().min(0).max(2_000).optional().default(350).describe('Delay each Playwright action when the visible browser is enabled, so the user can observe it. Default: 350ms.'),
   locale: z.string().trim().regex(/^[A-Za-z]{2,3}-[A-Za-z]{2,4}$/, 'locale must resemble zh-CN or en-US.').optional(),
   include_screenshot: z.boolean().optional().default(false).describe('Save one final screenshot when visual evidence needs to be retained.'),
@@ -424,7 +424,7 @@ export const PlaywrightTool = buildTool({
     const pendingVerification = output.sharedHumanVerificationBlocked === true
       || /EXPERT_HUMAN_VERIFICATION_(?:REQUIRED|PENDING):/.test(output.error ?? '')
     const explicitlySkippedVerification = !pendingVerification
-      && /^EXPERT_HUMAN_VERIFICATION_RECORDED_AS_GAP:/.test(output.error ?? '')
+      && /^EXPERT_HUMAN_VERIFICATION_(?:RECORDED_AS_GAP|SWITCH_PUBLIC_ENTRY):/.test(output.error ?? '')
     const detectedVerification = output.accessLimited && Boolean(detectHumanVerificationKind(output.url, output.title, output.text))
     const currentHumanVerification = {
       state: pendingVerification ? 'pending' : explicitlySkippedVerification ? 'skipped' : output.error ? 'unknown' : detectedVerification ? 'detected' : output.accessLimited ? 'access_limited' : output.verificationHistory?.length ? 'released' : 'none',
@@ -503,7 +503,7 @@ export const PlaywrightTool = buildTool({
     const sharedExpertSessionId = sharedExpertPlaywrightSessionId()
     const uiuxHeadless = isUiuxImageOnlySession()
     const preserveHumanVerificationPage = !uiuxHeadless && shouldPreserveExpertHumanVerificationPage()
-    const managedPresentation = resolveExpertManagedPlaywrightPresentation()
+    const hostPresentation = resolveExpertManagedPlaywrightPresentation()
     const sessionKey = resolveCurrentPlaywrightSessionKey(context)
     const sharedContextKey = sharedExpertSessionId ? resolveCurrentPlaywrightContextKey(context) + (uiuxHeadless ? ':uiux-headless' : '') : undefined
     const activityControl = expertBrowserActivityConfig(sessionKey)
@@ -512,6 +512,13 @@ export const PlaywrightTool = buildTool({
       ? join(await ensurePlaywrightRuntimeDir(), 'screenshots', Date.now() + '-' + basename(firstTarget(request.actions) ?? 'page').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') + '.png')
       : undefined
     const cdp = resolveCurrentPlaywrightCdpConnection(uiuxHeadless)
+    // Ordinary headed research reuses the native background-window policy.
+    // Explicit expert policy, headless and user-owned CDP remain authoritative.
+    const managedPresentation = hostPresentation ?? (
+      !uiuxHeadless && !cdp.connection && request.visible && !expertForcesVisiblePlaywright()
+        ? 'assistable_background'
+        : undefined
+    )
     if (cdp.error) {
       return { data: { url: firstTarget(request.actions) ?? '', title: '', text: '', links: [], durationMs: Date.now() - startedAt, truncated: false, steps: [], accessLimited: false, error: cdp.error } satisfies Output }
     }

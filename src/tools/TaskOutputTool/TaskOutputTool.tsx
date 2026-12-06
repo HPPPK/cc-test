@@ -39,6 +39,13 @@ const inputSchema = lazySchema(() => z.strictObject({
   timeout: z.number().min(0).max(600000).default(30000).describe('Max wait time in ms')
 }));
 const workflowWaitBudget = new WorkflowWaitBudget(getSessionId, () => Date.now())
+function observedWorkflowTaskProgress(task: TaskState | undefined): string {
+  // A dependency/permit becoming available is real lifecycle progress before
+  // the model emits tokens. Do not carry queued-wait strikes into execution.
+  return task?.type === 'local_agent'
+    ? JSON.stringify({ status: task.status, progress: task.progress ?? {} })
+    : ''
+}
 function stalledWait(taskId: string): never {
   throw new Error(`WORKFLOW_TASK_WAIT_STALLED: Task ${taskId} repeatedly timed out without new progress. No task was marked failed or killed. Do not repeat the same blocking wait or launch duplicate workers. Preserve its logs and current batch; report the blocker to the Leader and offer an explicit retry or pause. New observed progress or a new task attempt permits waiting again.`)
 }
@@ -269,7 +276,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     const task = appState.tasks?.[task_id] as TaskState | undefined;
     const workflow = (appState as typeof appState & { workflow?: { mode?: string } }).workflow
     const boundedWait = (workflow?.mode === 'workflow' || Boolean(getDesktopWorkflowContext())) && task?.type === 'local_agent' && block
-    const progress = task?.type === 'local_agent' ? JSON.stringify(task.progress ?? {}) : ''
+    const progress = observedWorkflowTaskProgress(task)
     if (task && task.status !== 'running' && task.status !== 'pending') workflowWaitBudget.forget(task_id)
     else if (boundedWait && workflowWaitBudget.observe(task_id, task!.startTime, progress)) stalledWait(task_id)
     if (!task) {
@@ -332,7 +339,7 @@ export const TaskOutputTool: Tool<InputSchema, TaskOutputToolOutput> = buildTool
     }
     if (completedTask.status === 'running' || completedTask.status === 'pending') {
       if (boundedWait && timeout > 0 && workflowWaitBudget.observe(task_id, completedTask.startTime,
-        completedTask.type === 'local_agent' ? JSON.stringify(completedTask.progress ?? {}) : '', true)) stalledWait(task_id)
+        observedWorkflowTaskProgress(completedTask), true)) stalledWait(task_id)
       return {
         data: {
           retrieval_status: 'timeout' as const,

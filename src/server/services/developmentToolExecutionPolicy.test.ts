@@ -6,12 +6,29 @@ import { createDevelopmentWorkerContract, developmentExecutionCapabilityPrompt, 
 import type { WorkflowSessionState } from './workflowTypes.js'
 
 const roots: string[] = []
+test('finalization guidance matches verbatim body preservation and actionable rejection', () => {
+  const current = state({ activePhaseId: 'finish-memory', templateSnapshot: { phases: [{
+    id: 'finish-memory', toolPolicy: { allowedTools: ['Read', 'workflow_artifact_write'] },
+  }] } })
+  const prompt = developmentExecutionCapabilityPrompt(current)
+  expect(prompt).toContain('Copy the original body verbatim, line for line')
+  expect(prompt).toContain('do not paraphrase')
+  expect(prompt).toContain('restore the exact reported original line')
+  expect(prompt).toContain('Append a new final outcome')
+  expect(prompt).toContain('Prefer exact Edit')
+  expect(prompt).toContain('If Write is available in the actual tool pool')
+  expect(prompt).not.toContain('Write remains available')
+  expect(developmentExecutionCapabilityPrompt(state({ activePhaseId: 'finish-memory' }))).not.toContain('Prefer exact Edit')
+})
+
 test('planning and execution explain the actual roles, read-only batches and Reviewer tools', () => {
   for (const activePhaseId of ['delivery-plan', 'delegate-implement']) {
     const prompt = developmentExecutionCapabilityPrompt(state({ activePhaseId }))
     expect(prompt).toContain('coder, reviewer, qa, debug')
     expect(prompt).toContain('Reviewer cannot run Bash')
-    expect(prompt).toContain('including execution_mode=read-only')
+    expect(prompt).toContain('including execution_mode="read"')
+    expect(prompt).not.toContain('execution_mode=read-only')
+    expect(prompt).toContain('regenerable tool outputs')
     expect(prompt).toContain('WORKFLOW_TASK_WAIT_STALLED')
     expect(prompt).toContain('desktop UI controls, not callable Agent tools')
     expect(prompt).toContain('existing local-preview phase')
@@ -20,6 +37,14 @@ test('planning and execution explain the actual roles, read-only batches and Rev
     expect(prompt).toContain('storage_fault')
   }
   expect(developmentExecutionCapabilityPrompt(state({ templateIdentity: { id: 'custom' } }))).toBe('')
+})
+
+test('managed browser output does not expand direct worker write authority', () => {
+  const assigned = worker()
+  const current = state()
+  expect(developmentWorkerContractPrompt(assigned, current)).toContain('Their existence alone is not a scope violation')
+  expect(developmentToolCallViolation('WorkflowBrowser', { entry: 'index.html' }, current, assigned)).toBeNull()
+  expect(developmentToolCallViolation('Write', { file_path: '.workflow/validation/test/page.png', content: 'anything' }, current, assigned)).not.toBeNull()
 })
 
 test('declared managed preview keeps shell ownership with the host while allowing Debug diagnostics', () => {

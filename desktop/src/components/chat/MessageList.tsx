@@ -1116,15 +1116,32 @@ export function MessageList({ sessionId, compact = false, workflowTransitionCard
     () => getCompletedTurnTargets(deferredMessages),
     [deferredMessages],
   )
+  const visibleUserMessageCount = useMemo(
+    () => messages.filter(message => message.type === 'user_text' && !message.pending).length,
+    [messages],
+  )
   const latestCompletedTurnId =
     completedTurnTargets.length > 0
       ? completedTurnTargets[completedTurnTargets.length - 1]?.messageId ?? null
       : null
+  const currentUserTurnId = useMemo(() => {
+    for (let index = transcriptMessages.length - 1; index >= 0; index -= 1) {
+      const message = transcriptMessages[index]
+      if (message?.type === 'user_text' && !message.pending) return message.id
+    }
+    return null
+  }, [transcriptMessages])
+  // Checkpoint loading pauses while a new turn runs. Its saved API-era label
+  // must not keep attributing the previous edit to the newly submitted turn.
+  const displayedTurnChangeCards = useMemo(
+    () => turnChangeCards.map(card => ({ ...card, isLatest: card.target.messageId === currentUserTurnId })),
+    [turnChangeCards, currentUserTurnId],
+  )
   const turnCardsByRenderIndex = useMemo(
     () => turnChangeDisplayMode === 'per-turn'
-      ? buildTurnCardInsertionMap(renderItems, turnChangeCards)
+      ? buildTurnCardInsertionMap(renderItems, displayedTurnChangeCards)
       : new Map<number, TurnChangeCardModel[]>(),
-    [renderItems, turnChangeCards, turnChangeDisplayMode],
+    [renderItems, displayedTurnChangeCards, turnChangeDisplayMode],
   )
   const modeChangeSummary = useMemo(
     () => turnChangeDisplayMode === 'final-summary'
@@ -1133,8 +1150,8 @@ export function MessageList({ sessionId, compact = false, workflowTransitionCard
     [turnChangeCards, turnChangeDisplayMode],
   )
   const confirmTurnCard = useMemo(
-    () => turnChangeCards.find((card) => card.target.messageId === turnUndoConfirmTargetId) ?? null,
-    [turnChangeCards, turnUndoConfirmTargetId],
+    () => displayedTurnChangeCards.find((card) => card.target.messageId === turnUndoConfirmTargetId) ?? null,
+    [displayedTurnChangeCards, turnUndoConfirmTargetId],
   )
 
   useEffect(() => {
@@ -1175,9 +1192,15 @@ export function MessageList({ sessionId, compact = false, workflowTransitionCard
 
         setTurnChangeCards(
           normalizeTurnCheckpoints(checkpointResponse).flatMap((checkpoint) => {
-            const target =
-              targetByMessageId.get(checkpoint.target.targetUserMessageId) ??
-              targetByUserMessageIndex.get(checkpoint.target.userMessageIndex)
+            const byId = targetByMessageId.get(checkpoint.target.targetUserMessageId)
+            const byIndex = targetByUserMessageIndex.get(checkpoint.target.userMessageIndex)
+            const normalizePrompt = (value: string) => value.replaceAll('\r\n', '\n').trim()
+            // Live UI ids can differ from transcript ids. Index alone is unsafe
+            // when another client has submitted turns this client never saw.
+            const target = byId ?? (byIndex && typeof checkpoint.target.userPrompt === 'string'
+              && checkpoint.target.userMessageCount === visibleUserMessageCount
+              && normalizePrompt(checkpoint.target.userPrompt) === normalizePrompt(byIndex.expectedContent)
+              ? byIndex : undefined)
             if (!target || !checkpoint.code.available || checkpoint.code.filesChanged.length === 0) {
               return []
             }
@@ -1211,6 +1234,7 @@ export function MessageList({ sessionId, compact = false, workflowTransitionCard
     latestCompletedTurnId,
     resolvedSessionId,
     turnChangeDisplayMode,
+    visibleUserMessageCount,
   ])
 
   const handleUndoCurrentTurn = useCallback(async () => {

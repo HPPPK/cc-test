@@ -918,7 +918,15 @@ export class QueryEngine {
           }
           break
         case 'stream_request_start':
-          // Don't yield stream request start messages
+          yield {
+            type: 'system',
+            messageKind: 'system_event',
+            subtype: 'model_request',
+            phase: 'preparing',
+            observed_at: Date.now(),
+            session_id: getSessionId(),
+            uuid: randomUUID(),
+          }
           break
         case 'system': {
           // Snip boundary: replay on our store to remove zombie messages and

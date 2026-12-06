@@ -201,6 +201,7 @@ function makeSession(overrides: Partial<PerSessionState> = {}): PerSessionState 
     tokenUsage: { input_tokens: 0, output_tokens: 0 },
     elapsedSeconds: 0,
     statusVerb: '',
+    modelRequest: null,
     slashCommands: [],
     agentTaskNotifications: {},
     backgroundAgentTasks: {},
@@ -5186,5 +5187,38 @@ describe('session lifecycle notification regression', () => {
     expect(useChatStore.getState().sessions[sid]?.pendingPermission?.requestId).toBe('q3')
     expect(useChatStore.getState().sessions[sid]?.lifecycle?.status).toBe('waiting_for_user')
     expect(notifyDesktopMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('observed model request progress', () => {
+  it('clears an old thinking indicator while observing a new request, and settles on terminal status', () => {
+    useChatStore.setState({ sessions: { 'model-wait': makeSession({ activeThinkingId: 'previous' }) } })
+    const handle = useChatStore.getState().handleServerMessage
+    handle('model-wait', { type: 'status', state: 'thinking', modelRequest: { phase: 'retrying', observedAt: 100, attempt: 1, maxRetries: 10, retryDelayMs: 500 } })
+    expect(useChatStore.getState().sessions['model-wait']?.activeThinkingId).toBeNull()
+    expect(useChatStore.getState().sessions['model-wait']?.modelRequest?.attempt).toBe(1)
+    handle('model-wait', { type: 'status', state: 'idle' })
+    expect(useChatStore.getState().sessions['model-wait']?.modelRequest).toBeNull()
+  })
+  it('shows preparation for both initial and resumed requests, then clears on real output', () => {
+    useChatStore.setState({ sessions: { 'model-wait': makeSession() } })
+    const handle = useChatStore.getState().handleServerMessage
+    for (const observedAt of [100, 200]) {
+      handle('model-wait', { type: 'status', state: 'thinking', modelRequest: { phase: 'preparing', observedAt } })
+      expect(useChatStore.getState().sessions['model-wait']?.modelRequest).toEqual({ phase: 'preparing', observedAt })
+      handle('model-wait', { type: 'content_start', blockType: 'text' })
+      expect(useChatStore.getState().sessions['model-wait']?.modelRequest).toBeNull()
+    }
+  })
+  it('does not reactivate a stopped session from a late request event', () => {
+    useChatStore.setState({ sessions: { 'model-wait': makeSession({ localStopNonce: 1, chatState: 'idle' }) } })
+    useChatStore.getState().handleServerMessage('model-wait', { type: 'status', state: 'thinking', modelRequest: { phase: 'preparing', observedAt: 100 } })
+    expect(useChatStore.getState().sessions['model-wait']?.chatState).toBe('idle')
+    expect(useChatStore.getState().sessions['model-wait']?.modelRequest).toBeNull()
+  })
+  it('keeps an unresolved permission ahead of request progress', () => {
+    useChatStore.setState({ sessions: { 'model-wait': makeSession({ pendingPermission: { requestId: 'other', toolName: 'Bash', input: {} } }) } })
+    useChatStore.getState().handleServerMessage('model-wait', { type: 'status', state: 'thinking', modelRequest: { phase: 'retrying', observedAt: 100, attempt: 1, maxRetries: 10, retryDelayMs: 500 } })
+    expect(useChatStore.getState().sessions['model-wait']?.chatState).toBe('permission_pending')
   })
 })

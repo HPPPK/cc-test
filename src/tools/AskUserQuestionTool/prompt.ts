@@ -38,6 +38,7 @@ export const ASK_USER_QUESTION_TOOL_PROMPT = `Use this tool when you need to ask
 Usage notes:
 - Group independent questions in one call (up to 8); defer questions whose relevance or options depend on an earlier answer. Follow the active workflow policy when it is stricter.
 - Users will always be able to select "Other" to provide custom text input
+- In ordinary sessions, an identical answered question can reuse its saved answer; an unanswered duplicate keeps the existing card. When the user explicitly asks to decide again, add reask with issueId set to the latest answered AskUserQuestion tool_use ID and reason explaining the user's request. In workflows use the latest workflow issueId instead. Never invent a reask to bypass a saved decision. Ordinary replay requires a complete matching persisted answer; if history is incomplete or ambiguous, the card stays available for the user.
 - Set multiSelect inside the specific question object (never at the top level) to allow multiple answers for that question. Omit it for normal single-choice questions.
 - If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label
 - In an active workflow, use this tool to collect current-phase information, consequential preferences permitted by its exploration policy, or an explicit authorization that is needed to continue. A submitted answer always returns to the same active phase; it never confirms, pauses, resumes, advances, returns, jumps, or routes the workflow.

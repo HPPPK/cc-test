@@ -7340,6 +7340,7 @@ describe('Sessions API', () => {
           targetUserMessageId: string
           userMessageIndex: number
           userMessageCount: number
+          userPrompt?: string
         }
         conversation: { messagesRemoved: number }
         code: {
@@ -7359,6 +7360,7 @@ describe('Sessions API', () => {
           targetUserMessageId: fixture.firstUserId,
           userMessageIndex: 0,
           userMessageCount: 3,
+          userPrompt: 'make v1',
         },
         conversation: { messagesRemoved: 6 },
         code: {
@@ -7374,6 +7376,7 @@ describe('Sessions API', () => {
           targetUserMessageId: fixture.secondUserId,
           userMessageIndex: 1,
           userMessageCount: 3,
+          userPrompt: 'make v2',
         },
         conversation: { messagesRemoved: 4 },
         code: {
@@ -7389,6 +7392,7 @@ describe('Sessions API', () => {
           targetUserMessageId: fixture.thirdUserId,
           userMessageIndex: 2,
           userMessageCount: 3,
+          userPrompt: 'make v3 and create file',
         },
         conversation: { messagesRemoved: 2 },
         code: {

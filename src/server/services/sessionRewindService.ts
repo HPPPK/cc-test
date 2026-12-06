@@ -59,6 +59,7 @@ export type SessionRewindExecuteResult = SessionRewindPreview & {
 }
 
 export type SessionTurnCheckpointPreview = SessionRewindPreview & {
+  target: SessionRewindPreview['target'] & { userPrompt?: string }
   workDir: string
 }
 
@@ -961,7 +962,9 @@ export async function listSessionTurnCheckpoints(
         )
 
     if (!preview.available || preview.filesChanged.length === 0) continue
-    checkpoints.push(buildTurnPreview(target, preview, checkpointBaseDir))
+    const checkpoint = buildTurnPreview(target, preview, checkpointBaseDir)
+    checkpoint.target.userPrompt = extractUserPromptText(userMessage.content)
+    checkpoints.push(checkpoint)
   }
 
   return checkpoints

@@ -3,6 +3,7 @@ import { withFetchPreconnect } from '../../server/__tests__/fixtureAssertions.js
 import { describe, expect, test } from 'bun:test'
 import type { Tool } from '../../Tool.js'
 import { zodToJsonSchema } from '../../utils/zodToJsonSchema.js'
+import { ASK_USER_QUESTION_TOOL_PROMPT } from './prompt.js'
 
 async function loadTool(): Promise<typeof import('./AskUserQuestionTool.js')['AskUserQuestionTool']> {
   const mod = await import('./AskUserQuestionTool.js')
@@ -11,6 +12,12 @@ async function loadTool(): Promise<typeof import('./AskUserQuestionTool.js')['As
 }
 
 describe('AskUserQuestionTool workflow contract', () => {
+  test('documents ordinary saved-answer replay and an explicit user-requested redecision', async () => {
+    const tool = await loadTool()
+    expect(ASK_USER_QUESTION_TOOL_PROMPT).toContain('ordinary sessions')
+    expect(ASK_USER_QUESTION_TOOL_PROMPT).toContain('tool_use ID')
+    expect(JSON.stringify(zodToJsonSchema(tool.inputSchema))).toContain('ordinary sessions')
+  })
   test('accepts an explicit workflow reask without requiring it for ordinary cards', async () => {
     const tool = await loadTool()
     const question = { prompt: 'Confirm framing?', choices: [{ label: 'Yes' }, { label: 'No' }] }

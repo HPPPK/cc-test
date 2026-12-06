@@ -176,7 +176,7 @@ export async function validateWorkflowTaskSchedule(
     ?? persistedTaskSnapshots(workflow, scheduledPlan.tasks).map(task => ({
       id: task.taskId, status: persistedSchedulerStatus(task),
     }))
-  assertRoleTaskCanBeSubmitted(scheduledPlan.taskId, role, currentTasks)
+  assertRoleTaskCanBeSubmitted(scheduledPlan.taskId, role, currentTasks, existing?.queuedTaskIds)
   if (role) assertDependenciesDispatched(scheduledPlan, currentTasks, existing?.queuedTaskIds)
 }
 
@@ -217,7 +217,13 @@ function assertRoleTaskCanBeSubmitted(
   taskId: string,
   role: WorkflowTaskSchedulingRole | undefined,
   tasks: Array<{ id: string; status: string | null }>,
+  queuedTaskIds?: ReadonlySet<string>,
 ): void {
+  // A queued worker already owns this dispatch, even before its dependency or
+  // concurrency permit allows it to become running. Never create a second owner.
+  if (queuedTaskIds?.has(taskId)) {
+    throw new Error(`Workflow task is already queued: ${taskId}. Keep the existing worker and wait for its prerequisite; do not launch a duplicate.`)
+  }
   if (!role) return
   const current = tasks.find(task => task.id === taskId)
   if (current?.status === 'running') throw new Error(`Workflow task is already running: ${taskId}`)
@@ -310,7 +316,7 @@ async function acquireWorkflowTaskPermit(
     scheduledPlan.tasks,
     persistedTaskSnapshots(workflow, scheduledPlan.tasks),
   )
-  assertRoleTaskCanBeSubmitted(scheduledPlan.taskId, role, lane.scheduler.snapshot().tasks)
+  assertRoleTaskCanBeSubmitted(scheduledPlan.taskId, role, lane.scheduler.snapshot().tasks, lane.queuedTaskIds)
   if (role) assertDependenciesDispatched(scheduledPlan, lane.scheduler.snapshot().tasks, lane.queuedTaskIds)
   if (role) {
     const current = lane.scheduler.snapshot().tasks.find((task) => task.id === scheduledPlan.taskId)

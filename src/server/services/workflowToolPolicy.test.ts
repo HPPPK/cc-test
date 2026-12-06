@@ -668,6 +668,66 @@ describe('workflowToolPolicy', () => {
     expect(workflowToolPolicy.isWorkflowArtifactWritePath('/workspace/project', 'src/app.ts')).toBe(false)
   })
 
+  test('exposes exact final work-order Edit in canonical development without contradicting the prompt', () => {
+    const state = workflowStateWithToolPolicy('finish-memory', ['Read', 'workflow_artifact_write'], 'efficient-constrained-dev-debug-workflow-v5')
+    expect(getWorkflowPhaseDisallowedToolsWithWorkingSearch(state)).not.toContain('Edit')
+    expect(workflowToolPolicy.getWorkflowPhaseAlwaysLoadedTools(state)).toContain('Edit')
+    expect(isWorkflowPhaseToolDenied('Write', state)).toBe(false)
+    expect(isWorkflowPhaseToolDenied('MultiEdit', state)).toBe(true)
+    const guidance = requireWorkflowPromptToolGuidance()(state, state.templateSnapshot)
+    expect(guidance).toContain('Edit only .workflow/work-order.md')
+    expect(guidance).toContain('use Write only if it is actually available')
+    expect(guidance).toContain('MultiEdit remains forbidden')
+    expect(guidance).not.toContain('visible Write tool only')
+    expect(guidance).not.toContain('Do not use Edit/MultiEdit as a substitute')
+  })
+
+  test('does not promise Write when final work-order Edit is available but Write is explicitly forbidden', () => {
+    const state = workflowStateWithToolPolicy('finish-memory', ['Read', 'workflow_artifact_write'], 'efficient-constrained-dev-debug-workflow-v5')
+    state.templateSnapshot!.phases[0]!.toolPolicy!.forbidden = ['Write']
+    expect(getWorkflowPhaseDisallowedToolsWithWorkingSearch(state)).toContain('Write')
+    expect(getWorkflowPhaseDisallowedToolsWithWorkingSearch(state)).not.toContain('Edit')
+    expect(workflowToolPolicy.getWorkflowPhaseAlwaysLoadedTools(state)).toContain('Edit')
+    expect(workflowToolPolicy.getWorkflowPhaseAlwaysLoadedTools(state)).not.toContain('Write')
+    const guidance = requireWorkflowPromptToolGuidance()(state, state.templateSnapshot)
+    expect(guidance).toContain('Write is usable only when the actual phase tool policy exposes it')
+    expect(guidance).toContain('use Write only if it is actually available')
+    expect(guidance).toContain('otherwise report that the operation is unavailable')
+    expect(guidance).toContain('Never expand Edit beyond .workflow/work-order.md')
+    expect(guidance).not.toContain('workflow_artifact_write exposes Write')
+    expect(guidance).not.toContain('Other .workflow artifacts still use Write')
+  })
+
+  test('keeps final Edit unavailable outside its declared canonical exception and respects explicit denials', () => {
+    for (const [phaseId, templateId, tools, forbidden] of [
+      ['scope-plan', 'efficient-constrained-dev-debug-workflow-v5', ['Read', 'workflow_artifact_write'], []],
+      ['finish-memory', 'feature-extension-workflow-v8', ['Read', 'workflow_artifact_write'], []],
+      ['finish-memory', 'debug-repair-workflow-v8', ['Read', 'workflow_artifact_write'], []],
+      ['finish-memory', 'efficient-constrained-dev-debug-workflow-v5', ['Read'], []],
+      ['finish-memory', 'efficient-constrained-dev-debug-workflow-v5', ['Read', 'workflow_artifact_write', 'Edit'], ['Edit']],
+    ] as const) {
+      const state = workflowStateWithToolPolicy(phaseId, [...tools], templateId)
+      state.templateSnapshot!.phases[0]!.toolPolicy!.forbidden = [...forbidden]
+      expect(getWorkflowPhaseDisallowedToolsWithWorkingSearch(state)).toContain('Edit')
+      expect(workflowToolPolicy.getWorkflowPhaseAlwaysLoadedTools(state)).not.toContain('Edit')
+      expect(requireWorkflowPromptToolGuidance()(state, state.templateSnapshot)).not.toContain('Edit only .workflow/work-order.md')
+    }
+  })
+
+  test('keeps user-declared positive tool access separate from the narrow work-order exception', () => {
+    const state = workflowStateWithToolPolicy('finish-memory', ['Read', 'workflow_artifact_write', 'MultiEdit'], 'efficient-constrained-dev-debug-workflow-v5')
+    expect(isWorkflowPhaseToolDenied('MultiEdit', state)).toBe(false)
+    expect(workflowToolPolicy.getWorkflowPhaseAlwaysLoadedTools(state)).toContain('MultiEdit')
+  })
+
+  test('retains final work-order capability guidance for canonical legacy identity fallback', () => {
+    const current = workflowStateWithToolPolicy('finish-memory', ['Read', 'workflow_artifact_write'], 'efficient-constrained-dev-debug-workflow-v5')
+    const { templateIdentity: _identity, ...legacySnapshot } = current
+    const state = legacySnapshot as WorkflowSessionState
+    expect(workflowToolPolicy.getWorkflowPhaseAlwaysLoadedTools(state)).toContain('Edit')
+    expect(requireWorkflowPromptToolGuidance()(state, state.templateSnapshot)).toContain('Edit only .workflow/work-order.md')
+  })
+
   test('explains the concrete Write-only .workflow recovery contract for skills-development', () => {
     const getPromptGuidance = requireWorkflowPromptToolGuidance()
     const capability = workflowToolPolicy.WORKFLOW_ARTIFACT_WRITE_CAPABILITY

@@ -89,6 +89,10 @@ export function activeWorkflowContextCapsule(state: WorkflowSessionState): Workf
 export function contextCapsulePrompt(state: WorkflowSessionState): string {
   const capsule = activeWorkflowContextCapsule(state)
   if (!capsule) return ''
+  const finalPhase = state.phases.find((phase) => phase.id === state.activePhaseId)
+  const isFinalDevelopmentPhase = state.templateIdentity.id === 'efficient-constrained-dev-debug-workflow-v5'
+    && finalPhase?.id === capsule.toPhaseId
+    && state.phases.every((phase) => phase.index <= finalPhase.index)
   // Keep persisted recovery evidence intact; only de-duplicate the model view.
   const handoff = { ...capsule.handoff }
   for (const [key, value] of Object.entries({
@@ -139,9 +143,38 @@ export function contextCapsulePrompt(state: WorkflowSessionState): string {
       unresolvedRisks: capsule.unresolvedRisks,
       nextActions: capsule.nextActions,
       handoff,
+      ...(isFinalDevelopmentPhase ? { runChangeSummary: recordedRunChangeSummary(state, capsule) } : {}),
     }, null, 2),
     'Use this capsule plus the current phase instructions and latest user input. Do not infer work outside the active phase.',
+    ...(isFinalDevelopmentPhase ? [
+      'For final delivery, modifiedFiles above describes the latest phase handoff, not the complete run. Distinguish the latest repair from earlier implementation files in runChangeSummary. These are recorded phase claims, not an exhaustive or Git-verified diff. Do not omit earlier recorded files or claim that every listed file was changed in the latest repair.',
+      'For actual file evidence, consult this session\'s workflow Git checkpoints and compare the appropriate run baseline with the final snapshot. Checkpoint refs are session-scoped, not run-scoped; verify the baseline belongs to this run and account for excluded/generated files. If that comparison is unavailable, state the limit instead of calling the recorded list complete.',
+    ] : []),
   ].join('\n')
+}
+
+// A capsule records a phase handoff; it is not a filesystem receipt. Keep this
+// cumulative view in the final prompt only, without changing persisted capsules.
+function recordedRunChangeSummary(state: WorkflowSessionState, active: WorkflowContextCapsule) {
+  const runId = state.activeWorkflowRunId
+  const records = runId
+    ? (state.contextCapsules ?? []).filter((capsule) => capsule.sessionId === state.sessionId
+      && capsule.runId === runId && capsule.sourceStateVersion <= active.sourceStateVersion)
+    : [active].filter((capsule) => capsule.sessionId === state.sessionId)
+  return {
+    source: 'recorded-phase-context-capsules',
+    runId: runId ?? null,
+    recordedFiles: unique(records.flatMap((capsule) => stringList(capsule.modifiedFiles))),
+    provenance: records.map((capsule) => ({
+      capsuleId: capsule.id,
+      fromPhaseId: capsule.fromPhaseId,
+      sourceStateVersion: capsule.sourceStateVersion,
+      declaredFiles: stringList(capsule.modifiedFiles),
+    })),
+    limitation: runId
+      ? 'Recorded handoffs may omit files or include paths later reverted/deleted; this is not an exhaustive or Git-verified diff.'
+      : 'The current run identity is unavailable; only the active handoff is shown, without aggregation from legacy capsules.',
+  }
 }
 
 function stringList(value: unknown): string[] {

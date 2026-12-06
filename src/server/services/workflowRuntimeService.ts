@@ -74,6 +74,7 @@ import {
   isDevelopmentPlanPhase,
   prepareDevelopmentDeliveryPlanHandoff,
 } from './workflowDevelopmentBatchAgentPolicy.js'
+import { developmentScopeFactsIssues } from './developmentBatchCoverage.js'
 
 const PHASE_MODEL_PINNED_WORKFLOW_IDS = new Set([
   "efficient-constrained-dev-debug-workflow-v5",
@@ -940,6 +941,15 @@ function validateCompletionSubmission(
   }
   if (!isJsonObject(submission.handoff)) {
     throw workflowError('WORKFLOW_COMPLETION_INVALID', 'Completion submission handoff is required.')
+  }
+  if (isReadyCompletionStatus(submission.status) && phase.id === 'scope-plan'
+    && (state.templateIdentity?.id ?? state.templateSnapshot?.id ?? state.template?.id) === DEVELOPMENT_WORKFLOW_TEMPLATE_ID) {
+    const issues = developmentScopeFactsIssues(submission.handoff)
+    if (issues.length) throw workflowError('WORKFLOW_DEVELOPMENT_SCOPE_FACTS_REQUIRED', [
+      'Stage 2 needs named confirmed scope facts before requesting completion confirmation.',
+      ...issues,
+      'Copy the already-confirmed work-order facts into this same phase handoff, then submit again. Do not ask the user to repeat decisions.',
+    ].join('\n'))
   }
   const routeField = executableWorkflowRouteHandoffField(submission.handoff)
   if (routeField) {

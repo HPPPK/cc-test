@@ -56,6 +56,58 @@ function state(): WorkflowSessionState {
 }
 
 describe('workflow context capsule', () => {
+  it('keeps legacy states without capsules unchanged', () => {
+    expect(contextCapsulePrompt(state())).toBe('')
+  })
+  it('distinguishes the latest repair from cumulative recorded files in final delivery without claiming git proof', () => {
+    const session = state()
+    session.templateIdentity.id = 'efficient-constrained-dev-debug-workflow-v5'
+    session.phases.push({ id: 'final-handoff', index: 2, status: 'running', artifactPointers: [] })
+    session.activePhaseId = 'final-handoff'
+    const earlier = createWorkflowContextCapsule(session, {
+      fromPhaseId: 'feature-scope', toPhaseId: 'feature-implement', createdAt: session.updatedAt,
+      handoff: { changedFiles: ['index.html', 'styles.css', 'app.js'] },
+    })
+    attachWorkflowContextCapsule(session, earlier)
+    const foreignRun = { ...earlier, id: 'other-run', runId: 'other-run', modifiedFiles: ['foreign-run.ts'] }
+    const foreignSession = { ...earlier, id: 'other-session', sessionId: 'other-session', modifiedFiles: ['foreign-session.ts'] }
+    const future = { ...earlier, id: 'future', sourceStateVersion: 999, modifiedFiles: ['future.ts'] }
+    session.contextCapsules!.push(foreignRun, foreignSession, future)
+    session.stateVersion++
+    const latest = createWorkflowContextCapsule(session, {
+      fromPhaseId: 'feature-implement', toPhaseId: 'final-handoff', createdAt: session.updatedAt,
+      handoff: { changedFiles: ['app.js'] },
+    })
+    attachWorkflowContextCapsule(session, latest)
+    const before = JSON.stringify(session)
+    const prompt = contextCapsulePrompt(session)
+    expect(prompt).toContain('"recordedFiles": [\n      "index.html",\n      "styles.css",\n      "app.js"')
+    expect(prompt).toContain(earlier.id)
+    expect(prompt).toContain(latest.id)
+    expect(prompt).not.toContain('foreign-run.ts')
+    expect(prompt).not.toContain('foreign-session.ts')
+    expect(prompt).not.toContain('future.ts')
+    expect(prompt).toContain('not an exhaustive or Git-verified diff')
+    expect(prompt).toContain('workflow Git checkpoints')
+    expect(latest.modifiedFiles).toEqual(['app.js'])
+    expect(JSON.stringify(session)).toBe(before)
+  })
+
+  it('does not aggregate unrelated legacy capsules without an explicit current run id', () => {
+    const session = state()
+    session.templateIdentity.id = 'efficient-constrained-dev-debug-workflow-v5'
+    session.activePhaseId = 'feature-implement'
+    const capsule = createWorkflowContextCapsule(session, {
+      fromPhaseId: 'feature-scope', toPhaseId: 'feature-implement', createdAt: session.updatedAt,
+      handoff: { changedFiles: ['latest.js'] },
+    })
+    attachWorkflowContextCapsule(session, capsule)
+    session.contextCapsules!.push({ ...capsule, id: 'old', modifiedFiles: ['old.js'] })
+    delete session.activeWorkflowRunId
+    const prompt = contextCapsulePrompt(session)
+    expect(prompt).not.toContain('old.js')
+    expect(prompt).toContain('current run identity is unavailable')
+  })
   it('deduplicates canonical handoff aliases without dropping unique facts or mutating stored recovery data', () => {
     const session = state()
     session.templateIdentity.id = 'efficient-constrained-dev-debug-workflow-v5'
@@ -75,6 +127,7 @@ describe('workflow context capsule', () => {
       expect(prompt.split(fact)).toHaveLength(2)
     }
     expect(prompt).toContain('keep-custom-detail')
+    expect(prompt).not.toContain('runChangeSummary')
     expect(JSON.stringify(session)).toBe(before)
   })
 

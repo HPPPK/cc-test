@@ -126,6 +126,7 @@ export type PerSessionState = {
   } | null
   tokenUsage: TokenUsage
   elapsedSeconds: number
+  modelRequest?: import('../types/chat').ModelRequestProgress | null
   statusVerb: string
   slashCommands: Array<{ name: string; description: string; argumentHint?: string }>
   agentTaskNotifications: Record<string, AgentTaskNotification>
@@ -309,6 +310,7 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   pendingComputerUsePermission: null,
   tokenUsage: { input_tokens: 0, output_tokens: 0 },
   elapsedSeconds: 0,
+  modelRequest: null,
   statusVerb: '',
   slashCommands: [],
   agentTaskNotifications: {},
@@ -1381,7 +1383,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         agentTaskNotifications: history.restoredNotifications,
         backgroundAgentTasks: history.restoredBackgroundTasks,
         streamingText: '', streamingToolInput: '', activeThinkingId: null,
-        activeToolUseId: null, activeToolName: null, elapsedTimer: null, statusVerb: '',
+        activeToolUseId: null, activeToolName: null, elapsedTimer: null, statusVerb: '', modelRequest: null,
       })) }))
       historyResyncNeeded.delete(sessionId)
     } catch {
@@ -1411,7 +1413,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
         pendingPermissions: [],
         pendingComputerUsePermission: null,
         elapsedTimer: null,
-        statusVerb: '',
+        statusVerb: '', modelRequest: null,
         localStopNonce: null,
         undoableSubmittedMessage: null,
       })),
@@ -1860,7 +1862,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
             activeToolUseId: null,
             activeToolName: null,
             activeThinkingId: null,
-            statusVerb: '',
+            statusVerb: '', modelRequest: null,
             elapsedTimer: null,
             localStopNonce: Date.now(),
             undoableSubmittedMessage: null,
@@ -1968,7 +1970,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
             pendingPermissions: [],
             pendingComputerUsePermission: null,
             elapsedTimer: null,
-            statusVerb: '',
+            statusVerb: '', modelRequest: null,
           })),
         }
       })
@@ -2038,6 +2040,10 @@ export const useChatStore = create<ChatStore>((set, get) => {
     const update = (updater: (session: PerSessionState) => Partial<PerSessionState>) => {
       set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, (session) => {
         const patch = updater(session)
+        // Real output and terminal events finish the observed request wait.
+        if (['content_start', 'content_delta', 'thinking', 'tool_result', 'permission_request', 'computer_use_permission_request', 'message_complete', 'error', 'stopped'].includes(msg.type)) {
+          patch.modelRequest = null
+        }
         const next = { ...session, ...patch }
         // Stream/status events from other tools must not mask a real user wait.
         return next.pendingPermission || next.pendingComputerUsePermission
@@ -2079,13 +2085,14 @@ export const useChatStore = create<ChatStore>((set, get) => {
           const shouldFlush = hasPendingStreamText && msg.state === 'idle'
           return {
             chatState: preserveStreamingTurn ? 'streaming' : msg.state,
+            modelRequest: msg.state === 'thinking' ? msg.modelRequest ?? null : null,
             statusVerb: msg.state === 'idle'
               ? ''
               : msg.verb && msg.verb !== 'Thinking'
                 ? msg.verb
                 : '',
             ...(msg.tokens ? { tokenUsage: { ...session.tokenUsage, output_tokens: msg.tokens } } : {}),
-            ...(msg.state === 'idle' ? { activeThinkingId: null } : {}),
+            ...(msg.state === 'idle' || msg.modelRequest ? { activeThinkingId: null } : {}),
             ...(shouldFlush ? {
               messages: appendAssistantTextMessage(settled.messages, pendingText, Date.now()),
               streamingText: '',
@@ -2619,7 +2626,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
             chatState: 'idle',
             elapsedTimer: null,
             elapsedSeconds: 0,
-            statusVerb: '',
+            statusVerb: '', modelRequest: null,
             tokenUsage: { input_tokens: 0, output_tokens: 0 },
             slashCommands: [],
             activeGoal: null,

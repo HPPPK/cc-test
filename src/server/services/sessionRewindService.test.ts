@@ -48,6 +48,8 @@ describe('rewind human input boundaries', () => {
     expect(checkpoints.map(c => c.target.targetUserMessageId)).toEqual(['human-1', 'human-pasted-summary'])
     expect(checkpoints[0]?.code.filesChanged).toEqual([path.resolve('/tmp/rewind-human-only/first.txt')])
     expect(checkpoints[1]?.code.filesChanged).toEqual([path.resolve('/tmp/rewind-human-only/second.txt')])
+    expect(checkpoints[0]?.target.userPrompt).toBe('ordinary prompt')
+    expect(checkpoints[1]?.target.userPrompt).toBe('This session is being continued from a previous conversation. 我亲自粘贴这段作为新的请求。')
     const diff = await getSessionTurnCheckpointDiff('fixture', { targetUserMessageId: 'human-1' }, 'first.txt')
     expect(diff.state).toBe('ok')
     expect(diff.diff).toContain('+hello')

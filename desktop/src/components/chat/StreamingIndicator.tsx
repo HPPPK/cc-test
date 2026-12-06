@@ -26,8 +26,13 @@ export function StreamingIndicator() {
   const statusVerb = sessionState?.statusVerb ?? ''
   const elapsedSeconds = sessionState?.elapsedSeconds ?? 0
   const tokenUsage = sessionState?.tokenUsage ?? { input_tokens: 0, output_tokens: 0 }
+  const modelRequest = sessionState?.modelRequest
   let verb: string
-  if (statusVerb) {
+  if (modelRequest) {
+    verb = modelRequest.phase === 'retrying'
+      ? t('serverVerb.ModelRequestRetrying', { attempt: modelRequest.attempt ?? 0 })
+      : t('serverVerb.ModelRequestPreparing')
+  } else if (statusVerb) {
     verb = translateServerVerb(t, statusVerb)
   } else {
     verb = chatState === 'thinking'
