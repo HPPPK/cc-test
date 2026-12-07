@@ -6,6 +6,7 @@ import * as path from 'node:path'
 import { getRipgrepStatus } from '../../utils/ripgrep.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { getWorkflowCompletionEligibility } from './workflowCompletionGate.js'
+import { hasDevelopmentFinalWorkOrderEditCapability } from './developmentFinalWorkOrderCapability.js'
 
 type WorkflowRipgrepStatus = ReturnType<typeof getRipgrepStatus>
 
@@ -507,6 +508,7 @@ function phaseToolPolicy(state: WorkflowSessionState): {
     ...(runtime?.toolAccess?.allowed ?? []),
     ...(runtime?.allowedActions ?? []),
   ])
+  if (hasDevelopmentFinalWorkOrderEditCapability(state)) allowed.add('Edit')
   const forbidden = toolsForCapabilities([
     ...(toolPolicy?.disallowedTools ?? []),
     ...(toolPolicy?.forbidden ?? []),
@@ -584,7 +586,7 @@ export function getWorkflowPhaseAlwaysLoadedTools(
     "feature-extension-workflow-v8",
     "debug-repair-workflow-v8",
   ])
-  if (!managedIds.has(state.templateIdentity?.id ?? "")) return []
+  if (!managedIds.has(state.templateIdentity?.id ?? "") && !hasDevelopmentFinalWorkOrderEditCapability(state)) return []
   const { allowed, forbidden } = phaseToolPolicy(state)
   return [...new Set([
     ...allowed,
@@ -822,9 +824,10 @@ export function getWorkflowPromptToolGuidance(
   const hasRouteTool = scopedToolNames.includes(REQUEST_WORKFLOW_ROUTE_TOOL_NAME)
   const necessaryQuestionPolicy = getNecessaryWorkflowQuestionPolicy(state)
   const hasArtifactWrite = hasWorkflowArtifactWriteCapability(state)
+  const hasFinalWorkOrderEdit = hasDevelopmentFinalWorkOrderEditCapability(state)
   // Explain the scoped writer wherever these workflows require artifact updates.
   const hasScopedArtifactWriteGuidance =
-    hasArtifactWrite && ['skills-development', 'efficient-constrained-dev-debug-workflow-v5'].includes(state.templateIdentity?.id ?? '')
+    hasArtifactWrite && (hasFinalWorkOrderEdit || ['skills-development', 'efficient-constrained-dev-debug-workflow-v5'].includes(state.templateIdentity?.id ?? ''))
   const completionEligibility = state.runtimeContract
     ? getWorkflowCompletionEligibility(state)
     : null
@@ -844,13 +847,19 @@ export function getWorkflowPromptToolGuidance(
       ? 'AskUserQuestion in this phase uses the necessary-question schema branch: call exactly one question with blocksCompletion: true, non-empty blockingReason and answerImpact, and 2–4 user-answer choices. Use this card only when the answer is required for current-phase work; otherwise continue with a conservative default instead of calling AskUserQuestion.'
       : null,
     hasScopedArtifactWriteGuidance
-      ? 'workflow_artifact_write is a declarative capability, not necessarily a visible tool name. It exposes the visible Write tool only for workspace-relative .workflow/... artifacts in this phase.'
+      ? hasFinalWorkOrderEdit
+        ? 'workflow_artifact_write declares workspace-relative .workflow/... writing and a narrow final-work-order Edit capability in this phase. Write is usable only when the actual phase tool policy exposes it.'
+        : 'workflow_artifact_write is a declarative capability, not necessarily a visible tool name. It exposes the visible Write tool only for workspace-relative .workflow/... artifacts in this phase.'
       : null,
     hasScopedArtifactWriteGuidance
-      ? 'Do not use Edit/MultiEdit as a substitute, and do not use Write for src, public, the repository root, C:\\Temp, another workspace, or an unknown path. If an artifact Write is denied, repair the path to .workflow/... and continue the same phase; do not end in prose.'
+      ? hasFinalWorkOrderEdit
+        ? 'Edit only .workflow/work-order.md using exact existing text after Read; preserve its existing body and requirements. For other .workflow artifacts, use Write only if it is actually available; otherwise report that the operation is unavailable. Never expand Edit beyond .workflow/work-order.md. MultiEdit remains forbidden for work-order edits; this capability does not authorize it. Do not write or edit src, public, another workspace, or unrelated files under this exception; continue in the same phase.'
+        : 'Do not use Edit/MultiEdit as a substitute, and do not use Write for src, public, the repository root, C:\\Temp, another workspace, or an unknown path. If an artifact Write is denied, repair the path to .workflow/... and continue the same phase; do not end in prose.'
       : null,
     hasScopedArtifactWriteGuidance
-      ? 'Read the exact existing artifact first, merge the current stage findings with its existing content, then use Write to replace that .workflow artifact. Write supports updating existing files. A denied Edit does not mean artifact updates are forbidden; continue with the allowed Write capability in the same phase.'
+      ? hasFinalWorkOrderEdit
+        ? 'Read the exact work-order content, then make only the precise final status or summary Edit while preserving the full established body. The runtime validates path and body preservation on the actual edited result. For other artifacts, Read and merge their existing content before Write only when Write is actually available; otherwise report the unavailable operation without substituting broader Edit. A protection denial requires correcting the proposed content, not bypassing it with another writer or repeating an unchanged replacement.'
+        : 'Read the exact existing artifact first, merge the current stage findings with its existing content, then use Write to replace that .workflow artifact. Write supports updating existing files. A denied Edit does not mean artifact updates are forbidden; continue with the allowed Write capability in the same phase.'
       : null,
     hasCompletionTool
       ? `${SUBMIT_PHASE_COMPLETION_TOOL_NAME} is a direct API tool, never a Skill. Do not call Skill with workflow:${SUBMIT_PHASE_COMPLETION_TOOL_NAME}, and do not prepend workflow: to this tool name.`

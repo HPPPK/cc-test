@@ -2700,6 +2700,39 @@ describe('MessageList nested tool calls', () => {
     expect(screen.queryByRole('button', { name: 'Rewind to here' })).toBeNull()
   })
 
+  it('labels the previous edit checkpoint as historical immediately after a new read-only turn is sent', async () => {
+    vi.spyOn(sessionsApi, 'rewind')
+    vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({ checkpoints: [{
+      target: { targetUserMessageId: 'user-1', userMessageIndex: 0, userMessageCount: 1 },
+      workDir: '/tmp/original-project',
+      code: { available: true, filesChanged: ['/tmp/original-project/app.js'], insertions: 2, deletions: 1 },
+    }] })
+    vi.spyOn(sessionsApi, 'getTurnCheckpointDiff').mockResolvedValue({ state: 'ok', path: '/tmp/original-project/app.js', diff: '-old\n+new' })
+    const original: UIMessage[] = [
+      { id: 'user-1', type: 'user_text', content: '更新页面', timestamp: 1 },
+      { id: 'assistant-1', type: 'assistant_text', content: '已更新', timestamp: 2 },
+    ]
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages: original }) } })
+    render(<MessageList />)
+    expect(await screen.findByText('Current turn checkpoint')).toBeTruthy()
+    const queued: UIMessage = { id: 'user-2', type: 'user_text', content: '只读检查，不改代码', timestamp: 3, pending: true }
+    act(() => useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages: [...original, queued] }) } }))
+    expect(screen.getByText('Current turn checkpoint')).toBeTruthy()
+    const requestsBeforeSending = vi.mocked(sessionsApi.getTurnCheckpoints).mock.calls.length
+    act(() => useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ chatState: 'thinking', messages: [...original, { ...queued, pending: false }] }) } }))
+    expect(await screen.findByText('Saved turn checkpoint')).toBeTruthy()
+    expect(screen.queryByText('Current turn checkpoint')).toBeNull()
+    expect(sessionsApi.getTurnCheckpoints).toHaveBeenCalledTimes(requestsBeforeSending)
+    fireEvent.click(screen.getByRole('button', { name: 'Show diff for app.js' }))
+    await waitFor(() => expect(sessionsApi.getTurnCheckpointDiff).toHaveBeenCalledWith(ACTIVE_TAB, 'user-1', '/tmp/original-project/app.js', 0))
+    act(() => useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages: [...original, { ...queued, pending: false }, { id: 'assistant-2', type: 'assistant_text', content: '检查结束，未修改文件', timestamp: 4 }] }) } }))
+    expect(await screen.findByText('Saved turn checkpoint')).toBeTruthy()
+    expect(screen.queryByText('Current turn checkpoint')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Rewind to before this turn' }))
+    expect(await screen.findByText('Rewind to before this turn?')).toBeTruthy()
+    expect(sessionsApi.rewind).not.toHaveBeenCalled()
+  })
+
   it('renders one turn card when the checkpoint response repeats a target user message', async () => {
     vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({
       checkpoints: [
@@ -3045,7 +3078,7 @@ describe('MessageList nested tool calls', () => {
     )).toBe('src/App.tsx')
   })
 
-  it('matches live turn change checkpoints by user message index when transcript ids differ from local UI ids', async () => {
+  it('matches live turn checkpoints by index and verified prompt when transcript ids differ', async () => {
     vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({
       checkpoints: [
         {
@@ -3053,6 +3086,7 @@ describe('MessageList nested tool calls', () => {
             targetUserMessageId: 'transcript-user-1',
             userMessageIndex: 0,
             userMessageCount: 1,
+            userPrompt: '实时这一轮',
           },
           code: {
             available: true,
@@ -3101,6 +3135,26 @@ describe('MessageList nested tool calls', () => {
       'src/live.ts',
       0,
     )
+  })
+
+  it.each([
+    { userMessageCount: 1, userPrompt: '另一个客户端的旧问题' },
+    { userMessageCount: 3, userPrompt: '原生写入请求' },
+    { userMessageCount: 1, userPrompt: undefined },
+  ])('does not attach an unverified index-only checkpoint: %j', async (identity) => {
+    vi.spyOn(sessionsApi, 'getTurnCheckpoints').mockResolvedValue({ checkpoints: [{
+      target: { targetUserMessageId: 'foreign-id', userMessageIndex: 0, ...identity },
+      code: { available: true, filesChanged: ['foreign.txt'], insertions: 3, deletions: 0 },
+    }] })
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ messages: [
+      { id: 'local-id', type: 'user_text', content: '原生写入请求', timestamp: 1 },
+      { id: 'assistant', type: 'assistant_text', content: 'done', timestamp: 2 },
+    ] }) } })
+    render(<MessageList />)
+    await waitFor(() => expect(sessionsApi.getTurnCheckpoints).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByText('Loading turn changes…')).toBeNull())
+    expect(screen.queryByText('foreign.txt')).toBeNull()
+    expect(screen.queryByText('Current turn checkpoint')).toBeNull()
   })
 
   it('keeps turn change cards anchored when the only response item is filtered from rendering', async () => {

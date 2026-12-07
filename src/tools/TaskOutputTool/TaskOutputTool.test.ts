@@ -32,6 +32,33 @@ test('refuses a third unchanged workflow Agent wait and permits new progress', a
   } finally { clock.mockRestore() }
 })
 
+test('a queued workflow worker becoming running resets the old no-progress wait baseline', async () => {
+  const originalNow = Date.now.bind(Date)
+  let offset = 0
+  const clock = spyOn(Date, 'now').mockImplementation(() => originalNow() + offset)
+  const id = 'workflow-queue-start-' + crypto.randomUUID()
+  const task = {
+    id, type: 'local_agent', status: 'pending', startTime: originalNow(),
+    description: 'Review after Coder completes', progress: { toolUseCount: 0, tokenCount: 0 },
+  }
+  const context = { getAppState: () => ({ workflow: { mode: 'workflow' }, tasks: { [id]: task } }) } as never
+  const input = { task_id: id, block: true, timeout: 1 }
+  try {
+    await TaskOutputTool.call(input, context, undefined as never, undefined as never)
+    offset = 60_000
+    await TaskOutputTool.call(input, context, undefined as never, undefined as never)
+    // Real scheduler transition, before the model has emitted any tokens/tools.
+    task.status = 'running'
+    offset = 120_001
+    const result = await TaskOutputTool.call(input, context, undefined as never, undefined as never)
+    expect(result.data.retrieval_status).toBe('timeout')
+    expect(task.status).toBe('running')
+    // The same unchanged running worker still retains the existing stall guard.
+    offset = 240_002
+    await expect(TaskOutputTool.call(input, context, undefined as never, undefined as never)).rejects.toThrow('WORKFLOW_TASK_WAIT_STALLED')
+  } finally { clock.mockRestore() }
+})
+
 for (const block of [false, true]) test(`acknowledges a successfully retrieved terminal result with block=${block}`, async () => {
   resetCommandQueue()
   const interactive = getIsInteractive()

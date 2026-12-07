@@ -13,6 +13,10 @@ const REQUEST_TIMEOUT_MS = 5 * 60 * 1000
 class ComputerUseApprovalService {
   private pending = new Map<string, PendingApproval>()
 
+  hasPendingRequest(sessionId: string): boolean {
+    return [...this.pending.values()].some(request => request.sessionId === sessionId)
+  }
+
   async requestApproval(
     sessionId: string,
     request: CuPermissionRequest,

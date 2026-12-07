@@ -20,6 +20,7 @@ import { buildWorkflowReviewerEvidence } from './workflowReviewerEvidence.js'
 import { setShellIfWindows } from '../../utils/windowsPaths.js'
 import * as batchProgress from '../../server/services/workflowDevelopmentBatchAgentProgress.js'
 import { installNonLiveSubscriptionMetadataFixture } from '../__fixtures__/subscriptionMetadata.js'
+import { developmentBatchCoverageSource } from '../../server/services/developmentBatchCoverage.js'
 
 installNonLiveSubscriptionMetadataFixture()
 
@@ -48,6 +49,89 @@ function fixture() {
   context.options = { ...context.options, tools: [AgentTool, SendMessageTool], agentDefinitions: { activeAgents: [GENERAL_PURPOSE_AGENT], allAgents: [GENERAL_PURPOSE_AGENT] } }
   return { context, get: () => app.workflow, tasks: () => app.tasks }
 }
+
+function assignAcceptedCoverage(state: WorkflowSessionState) {
+  const exact = 'Add attendance, search and filtering; check in and undo without losing stored entries.'
+  const now = state.workflowRuns![0]!.createdAt
+  if (!Array.isArray(state.artifactIndex)) throw new Error('Fixture requires an artifact pointer array')
+  state.artifactIndex.push({ kind: 'phase-artifact', schemaVersion: 1, sessionId: state.sessionId, artifactId: 'accepted-scope',
+    phaseId: 'scope-plan', createdAt: now, lifecycleStatus: 'accepted', submission: { phaseId: 'scope-plan', stateVersion: 1, status: 'ready', handoff: { keyDecisions: { mvpFeatures: [exact], acceptanceCriteria: ['Refresh preserves the accepted attendance record.'] } } } } as never)
+  const source = developmentBatchCoverageSource(state)!
+  const tasks = [{ id: 'B2', depends_on: [], write_scopes: ['src/**'], resource_claims: [], execution_mode: 'write' }]
+  state.workflowRuns![0]!.artifacts[0]!.content = JSON.stringify({ tasks, coverage_contract: { version: 1, source: source.source,
+    requirements: source.requirements.map(fact => ({ ...fact, implementation_batches: fact.kind === 'implementation' ? ['B2'] : [], validation_batches: ['B2'] })) } })
+  return exact
+}
+
+test.each(['initial-coder', 'resumed-coder'] as const)('real %s receives current failed-review repairs before receipts reset, with exact assigned responsibilities', async scenario => {
+  const keys = ['CC_JIANGXIA_DESKTOP_SERVER_URL', 'CC_JIANGXIA_WORKFLOW_SESSION_ID', 'CLAUDE_CONFIG_DIR'] as const
+  const previous = keys.map(key => process.env[key])
+  keys.forEach(key => { delete process.env[key] })
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'current-batch-repair-'))
+  process.env.CLAUDE_CONFIG_DIR = profile
+  resetCommandQueue(); resetWorkflowTaskSchedulers()
+  const f = fixture()
+  const exact = assignAcceptedCoverage(f.get())
+  const coderInputs: string[] = []
+  const reviewerInputs: string[] = []
+  const transcripts = new Map<string, Message[]>()
+  const query = spyOn(queryModule, 'query').mockImplementation(async function* (input) {
+    const contract = input.toolUseContext.workflowWorkerContract!
+    const text = JSON.stringify(input.messages)
+    const target = contract.role === 'coder' ? coderInputs : reviewerInputs
+    target.push(text)
+    const report = createAssistantMessage({ content: contract.role === 'coder'
+      ? JSON.stringify({ readyForReview: true, summary: 'Current B2 scoped changes', blockers: [] })
+      : JSON.stringify({ workflowReview: { reviewStatus: 'needs-fix', requiredFixes: ['Fix the current undo regression; preserve the verified attendance storage.'], readyForNextBatch: false } }) })
+    transcripts.set(input.toolUseContext.agentId!, [report])
+    yield report
+    return { reason: 'completed' as const }
+  })
+  const transcript = spyOn(storage, 'getAgentTranscript').mockImplementation(async id => ({ messages: transcripts.get(id) ?? [], contentReplacements: [] }))
+  const metadata = spyOn(storage, 'readAgentMetadata').mockResolvedValue({ agentType: GENERAL_PURPOSE_AGENT.agentType, description: 'Current B2 worker' })
+  const launch = async (role: 'coder' | 'reviewer') => {
+    const result = await AgentTool.call({ description: `B2 ${role}`, prompt: 'Complete only the assigned B2 task.', workflow_role: role,
+      subagent_type: 'general-purpose', run_in_background: true,
+      workflow_parallel_plan: { task_id: 'B2', tasks: [{ id: 'B2', depends_on: [], write_scopes: ['src/**'], resource_claims: [], execution_mode: 'write' }] } }, f.context,
+      async () => ({ behavior: 'allow' }), createAssistantMessage({ content: 'Launch scoped worker' }))
+    if (!('isAsync' in result.data) || !result.data.isAsync) throw new Error('Expected background worker')
+    await waitForTerminal(f.tasks, result.data.agentId)
+    return result.data.agentId
+  }
+  try {
+    const coderId = await launch('coder')
+    const reviewerId = await launch('reviewer')
+    expect(f.tasks()[reviewerId]!.status).toBe('failed')
+    const phase = f.get().runtimeContract!.phaseStates['delegate-implement']!
+    const failedReview = phase.taskSnapshots.find(task => task.workflowRole === 'reviewer')!
+    expect(failedReview.reviewStatus).toBe('needs-fix')
+    phase.taskSnapshots.push({ ...failedReview, taskId: 'foreign-review', runId: 'foreign-run', requiredFixes: ['FOREIGN_RUN_FIX_MUST_NOT_REACH_WORKER'] })
+    if (scenario === 'initial-coder') await launch('coder')
+    else {
+      for await (const _ of runToolUse({ type: 'tool_use', caller: { type: 'direct' }, name: 'SendMessage', id: 'resume-scoped-coder', input: { to: coderId, summary: 'Repair current review', message: 'Resume only the current B2 repair.' } },
+        createAssistantMessage({ content: 'Resume original Coder' }), async () => ({ behavior: 'allow' }), f.context)) {}
+      await waitForTerminal(f.tasks, coderId)
+    }
+    expect(coderInputs).toHaveLength(2)
+    expect(coderInputs[1]).toContain('<workflow-repair-evidence>')
+    expect(coderInputs[1]).toContain('Fix the current undo regression; preserve the verified attendance storage.')
+    for (const text of [...coderInputs, ...reviewerInputs]) {
+      expect(text).toContain(exact)
+      expect(text).toContain('Refresh preserves the accepted attendance record.')
+      expect(text).not.toContain('FOREIGN_RUN_FIX_MUST_NOT_REACH_WORKER')
+    }
+    expect(coderInputs[0]).not.toContain('<workflow-repair-evidence>')
+    expect(reviewerInputs[0]).toContain('<workflow-coder-evidence>')
+    const currentReview = f.get().runtimeContract!.phaseStates['delegate-implement']!.taskSnapshots.find(task => task.workflowRole === 'reviewer')!
+    expect(currentReview.status).toBe('pending')
+    expect(currentReview.reviewStatus).toBeUndefined()
+  } finally {
+    query.mockRestore(); transcript.mockRestore(); metadata.mockRestore()
+    resetCommandQueue(); resetWorkflowTaskSchedulers()
+    keys.forEach((key, index) => { if (previous[index] === undefined) delete process.env[key]; else process.env[key] = previous[index] })
+    await fs.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+}, 60000)
 
 test('a real Reviewer needs-fix does not release a queued dependent Coder as scheduler success', async () => {
   const keys = ['CC_JIANGXIA_DESKTOP_SERVER_URL', 'CC_JIANGXIA_WORKFLOW_SESSION_ID', 'CLAUDE_CONFIG_DIR'] as const
@@ -137,6 +221,7 @@ test.each(['initial-review', 'resumed-review', 'not-ready', 'blockers-without-ke
   setShellIfWindows()
   resetCommandQueue(); resetWorkflowTaskSchedulers()
   const f = fixture()
+  const assignedRequirement = assignAcceptedCoverage(f.get())
   const transcripts = new Map<string, Message[]>()
   const reviewerInputs: string[] = []
   const readIds: string[] = []
@@ -207,6 +292,8 @@ test.each(['initial-review', 'resumed-review', 'not-ready', 'blockers-without-ke
     }
     for (const text of reviewerInputs) {
       expect(text).toContain('<workflow-coder-evidence>')
+      expect(text).toContain(assignedRequirement)
+      expect(text).toContain('Refresh preserves the accepted attendance record.')
       expect(text).toContain('CODER_ACTUAL_ASSERTION_B2_PASS')
       expect(text).toContain('B2 current-run report')
       expect(text).not.toContain('FOREIGN_BATCH_OR_RUN_SENTINEL')

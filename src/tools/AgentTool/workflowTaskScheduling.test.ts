@@ -38,6 +38,71 @@ function plan(taskId: string): WorkflowTaskSchedulePlan {
 }
 
 describe('workflow task scheduling bridge', () => {
+  test('rejects a duplicate queued Reviewer in preflight before registering another background worker', async () => {
+    const batchPlan: WorkflowTaskSchedulePlan = { taskId: 'B5', tasks: [
+      { id: 'B5', dependsOn: [], writeScopes: [], resourceClaims: [], executionMode: 'read' },
+    ] }
+    let releaseCoder!: () => void
+    const held = new Promise<void>(resolve => { releaseCoder = resolve })
+    let coderStarted!: () => void
+    const started = new Promise<void>(resolve => { coderStarted = resolve })
+    const coder = runWithinWorkflowTaskSchedule(workflow, batchPlan, async () => {
+      coderStarted()
+      await held
+      return { status: 'succeeded' as const }
+    }, { role: 'coder' })
+    await started
+    let reviews = 0
+    const review = runWithinWorkflowTaskSchedule(workflow, batchPlan, async () => {
+      reviews++
+      return { status: 'succeeded' as const }
+    }, { role: 'reviewer' })
+    await Bun.sleep(1)
+    try {
+      await expect(validateWorkflowTaskSchedule(workflow, batchPlan, 'reviewer')).rejects.toThrow('already queued')
+      expect(reviews).toBe(0)
+    } finally {
+      releaseCoder()
+      await Promise.all([coder, review])
+    }
+    expect(reviews).toBe(1)
+  })
+
+  test('atomically rejects a second queued permit request while keeping the first owner intact', async () => {
+    const batchPlan: WorkflowTaskSchedulePlan = { taskId: 'B5', tasks: [
+      { id: 'B5', dependsOn: [], writeScopes: [], resourceClaims: [], executionMode: 'read' },
+    ] }
+    let releaseCoder!: () => void
+    const held = new Promise<void>(resolve => { releaseCoder = resolve })
+    let coderStarted!: () => void
+    const started = new Promise<void>(resolve => { coderStarted = resolve })
+    const coder = runWithinWorkflowTaskSchedule(workflow, batchPlan, async () => {
+      coderStarted()
+      await held
+      return { status: 'succeeded' as const }
+    }, { role: 'coder' })
+    await started
+    let reviews = 0
+    const review = runWithinWorkflowTaskSchedule(workflow, batchPlan, async () => {
+      reviews++
+      return { status: 'succeeded' as const }
+    }, { role: 'reviewer' })
+    const duplicateAbort = new AbortController()
+    let rejection: string | undefined
+    const duplicate = runWithinWorkflowTaskSchedule(workflow, batchPlan, async () => {
+      reviews++
+      return { status: 'succeeded' as const }
+    }, { role: 'reviewer', signal: duplicateAbort.signal }).catch(error => { rejection = error.message })
+    await Bun.sleep(1)
+    try {
+      expect(rejection).toContain('already queued')
+    } finally {
+      duplicateAbort.abort()
+      releaseCoder()
+      await Promise.all([coder, review, duplicate])
+    }
+    expect(reviews).toBe(1)
+  })
   test('rejects a managed batch whose prerequisite has no dispatched worker instead of waiting forever', async () => {
     const batchPlan: WorkflowTaskSchedulePlan = { taskId: 'B3', tasks: [
       { id: 'B1', dependsOn: [], writeScopes: ['base.js'], resourceClaims: [] },

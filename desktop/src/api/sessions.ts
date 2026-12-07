@@ -411,7 +411,7 @@ export type WorkspaceDiffResult = {
 }
 
 export type SessionTurnCheckpoint = {
-  target: SessionRewindResponse['target']
+  target: SessionRewindResponse['target'] & { userPrompt?: string }
   conversation?: SessionRewindResponse['conversation']
   code: SessionRewindResponse['code']
   workDir?: string

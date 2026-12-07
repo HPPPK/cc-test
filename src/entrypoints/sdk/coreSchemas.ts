@@ -1588,6 +1588,19 @@ export const SDKPostTurnSummaryMessageSchema = lazySchema(() =>
     ),
 )
 
+export const SDKModelRequestMessageSchema = lazySchema(() =>
+  z.object({
+    ...MessageKindMetadataSchema().shape,
+    type: z.literal('system'),
+    subtype: z.literal('model_request'),
+    // This observation precedes request construction, not the HTTP send.
+    phase: z.literal('preparing'),
+    observed_at: z.number(),
+    uuid: UUIDPlaceholder(),
+    session_id: z.string(),
+  }),
+)
+
 export const SDKAPIRetryMessageSchema = lazySchema(() =>
   z
     .object({
@@ -1899,6 +1912,7 @@ export const SDKMessageSchema = lazySchema(() =>
     SDKCompactBoundaryMessageSchema(),
     SDKStatusMessageSchema(),
     SDKAPIRetryMessageSchema(),
+    SDKModelRequestMessageSchema(),
     SDKLocalCommandOutputMessageSchema(),
     SDKHookStartedMessageSchema(),
     SDKHookProgressMessageSchema(),

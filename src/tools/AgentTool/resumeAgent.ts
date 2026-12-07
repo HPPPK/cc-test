@@ -38,7 +38,7 @@ import { runAgent } from './runAgent.js'
 import { resolveAgentToolPermissionContext } from './agentPermissionContext.js'
 import { createDevelopmentWorkerContract, developmentWorkerToolAllowed, isDefaultDevelopmentImplementationWorker } from '../../server/services/developmentToolExecutionPolicy.js'
 import { isManagedWorkflowAgentImplementationPhase, recordWorkflowAgentTaskProgress } from '../../server/services/workflowAgentTaskStateService.js'
-import { isDevelopmentImplementationPhase, validateDevelopmentBatchPlanForState, type DevelopmentReviewerOutcome } from '../../server/services/workflowDevelopmentBatchAgentPolicy.js'
+import { developmentBatchCoveragePrompt, isDevelopmentImplementationPhase, validateDevelopmentBatchPlanForState, type DevelopmentReviewerOutcome } from '../../server/services/workflowDevelopmentBatchAgentPolicy.js'
 import { recordDevelopmentBatchAgentProgress } from '../../server/services/workflowDevelopmentBatchAgentProgress.js'
 import { recordDevelopmentBatchAgentProgressThroughDesktop, recordWorkflowAgentTaskProgressThroughDesktop, resolveWorkflowRuntimeState } from '../../services/tools/workflowRuntimeStateBridge.js'
 import { runWithinWorkflowTaskSchedule, validateWorkflowTaskSchedule, type WorkflowTaskSchedulePlan } from './workflowTaskScheduling.js'
@@ -46,7 +46,7 @@ import { validateReviewerFinalMessage } from './reviewerResultValidation.js'
 import type { WorkflowSessionState } from '../../server/services/workflowTypes.js'
 import { getCwd } from '../../utils/cwd.js'
 import { validateCoderFinalMessage } from './coderResultValidation.js'
-import { buildWorkflowReviewerEvidence } from './workflowReviewerEvidence.js'
+import { buildWorkflowRepairEvidence, buildWorkflowReviewerEvidence } from './workflowReviewerEvidence.js'
 
 async function managedResume(agentId: string, context: ToolUseContext) {
   const local = context.getAppState()
@@ -238,13 +238,13 @@ export async function resumeAgentBackground({
     priorAuditMessages?: typeof resumedMessages
   }
 
-  const reviewerEvidenceMessages: ReturnType<typeof createRuntimeUserMessage>[] = []
+  const workflowEvidenceMessages: ReturnType<typeof createRuntimeUserMessage>[] = []
   const runAgentParams: Parameters<typeof runAgent>[0] = {
     agentDefinition: selectedAgent,
     get promptMessages() { return [
       ...resumedMessages,
       createRuntimeUserMessage({ content: prompt, messageKind }),
-      ...reviewerEvidenceMessages,
+      ...workflowEvidenceMessages,
     ] },
     toolUseContext,
     workflowWorkerContract: managed ? createDevelopmentWorkerContract(managed.state, managed.role, resumedWorktreePath ?? managed.state.workspaceRoot ?? getCwd(), managed.plan.taskId,
@@ -353,10 +353,15 @@ export async function resumeAgentBackground({
     }
   }
   const lifecycle = () => wrapWithCwd(async () => {
-    if (managed?.role === 'reviewer' && isDevelopmentImplementationPhase(managed.state)) {
+    if (managed && isDevelopmentImplementationPhase(managed.state)) {
       const current = await resolveWorkflowRuntimeState((toolUseContext.getAppState() as { workflow?: unknown }).workflow)
       if (current.source === 'desktop-unavailable' || !current.state) throw new Error('WORKFLOW_REVIEW_EVIDENCE_UNAVAILABLE: Current workflow authority could not be loaded.')
-      reviewerEvidenceMessages.push(createRuntimeUserMessage({ content: await buildWorkflowReviewerEvidence(current.state, managed.plan.taskId) }))
+      const coverage = developmentBatchCoveragePrompt(current.state, managed.plan.taskId, managed.role)
+      if (coverage) workflowEvidenceMessages.push(createRuntimeUserMessage({ content: coverage }))
+      const evidence = managed.role === 'reviewer'
+        ? await buildWorkflowReviewerEvidence(current.state, managed.plan.taskId)
+        : await buildWorkflowRepairEvidence(current.state, managed.plan.taskId)
+      if (evidence) workflowEvidenceMessages.push(createRuntimeUserMessage({ content: evidence }))
     }
     await recordProgress('running')
     return (

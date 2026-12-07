@@ -7,6 +7,8 @@ const envKeys = ['CC_JIANGXIA', 'CC_HAHA'].flatMap(prefix => [
   'UIUX_IMAGE_ONLY_DELIVERY',
   'EXPERT_PLAYWRIGHT_CDP_ENDPOINT',
   'EXPERT_MANAGED_PLAYWRIGHT_PRESENTATION',
+  'PUBLIC_WEB_MANAGED_PRESENTATION',
+  'PUBLIC_WEB_HUMAN_VERIFICATION_HANDOFF',
   'EXPERT_FORCE_VISIBLE_PLAYWRIGHT',
   'EXPERT_BROWSER_HUMAN_VERIFICATION_HANDOFF',
   'EXPERT_SHARED_PLAYWRIGHT_SESSION_ID',
@@ -111,6 +113,30 @@ describe('PlaywrightTool validation and execution mode', () => {
     expect(runner).toHaveBeenCalledTimes(1)
     expect(runner.mock.calls[0]?.[1]).toMatchObject({ executablePath: managedExecutable, visible: false, slowMoMs: 350 })
     expect(runner.mock.calls[0]?.[1].connection).toBeUndefined()
+    expect(runner.mock.calls[0]?.[1].presentation).toBeUndefined()
+  })
+
+  test('ordinary default headed requests use the managed background presentation', async () => {
+    const runner = spyOn(nodeBridge, 'runPlaywrightWithNodeBridge').mockResolvedValue(pageResult)
+    const request = PlaywrightTool.inputSchema.parse({ actions: [{ type: 'navigate', url: pageResult.url }, { type: 'extract' }] })
+    await PlaywrightTool.call(request, context())
+    expect(runner.mock.calls[0]?.[1]).toMatchObject({ visible: true, presentation: 'assistable_background' })
+  })
+
+  test('an explicit expert foreground presentation remains authoritative', async () => {
+    expertEnvironment()
+    process.env.CC_JIANGXIA_EXPERT_MANAGED_PLAYWRIGHT_PRESENTATION = 'always_visible'
+    const runner = spyOn(nodeBridge, 'runPlaywrightWithNodeBridge').mockResolvedValue(pageResult)
+    await PlaywrightTool.call(input(), context('competitors'))
+    expect(runner.mock.calls[0]?.[1]).toMatchObject({ visible: true, presentation: 'always_visible' })
+  })
+
+  test('legacy explicit expert force-visible does not acquire the ordinary background default', async () => {
+    process.env.CC_JIANGXIA_EXPERT_FORCE_VISIBLE_PLAYWRIGHT = '1'
+    const runner = spyOn(nodeBridge, 'runPlaywrightWithNodeBridge').mockResolvedValue(pageResult)
+    await PlaywrightTool.call(input(), context('competitors'))
+    expect(runner.mock.calls[0]?.[1].visible).toBe(true)
+    expect(runner.mock.calls[0]?.[1].presentation).toBeUndefined()
   })
 
   test('all three research agents retain a headed shared browser and human verification', async () => {
@@ -149,6 +175,7 @@ describe('PlaywrightTool validation and execution mode', () => {
       preserveHumanVerificationPage: true,
     })
     expect(runner.mock.calls[0]?.[1].executablePath).toBeUndefined()
+    expect(runner.mock.calls[0]?.[1].presentation).toBeUndefined()
   })
 
   test.each(['http://127.0.0.1:9222', 'https://remote.example:9222'])('UIUX validation ignores inherited CDP endpoint %s and uses its managed runtime', async endpoint => {

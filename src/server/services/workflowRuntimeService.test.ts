@@ -16,6 +16,7 @@ import {
   DEVELOPMENT_WORKFLOW_TEMPLATE_ID,
 } from './workflowDevelopmentBatchAgentPolicy.js'
 import { DEVELOPMENT_QUESTION_POLICY } from './workflowDevelopmentQuestionPolicy.js'
+import { developmentBatchCoverageSource, validateDevelopmentBatchCoverage } from './developmentBatchCoverage.js'
 import currentDevelopment from '../../../workflows/efficient-constrained-dev-debug-workflow-v5/workflows/efficient-constrained-dev-debug-workflow-v5.workflow.json'
 import { validateAndNormalizeWorkflowTemplate } from './workflowTemplateValidation.js'
 import { toWorkflowTemplate } from './workflowRuntimeTemplateService.js'
@@ -4624,3 +4625,67 @@ describe('WorkflowRuntimeService', () => {
     expect(confirmed.state.runtimeContract?.phaseStates['delegate-implement']?.taskSnapshots).toEqual([])
     expect(state.runtimeContract?.phaseStates['delegate-implement']?.taskSnapshots[0]?.developmentPlanSignature).toBe('old-xcode-plan')
   })
+
+describe('typed canonical scope handoff', () => {
+  const exactFacts = { mvpFeatures: ['新增、搜索、签到/撤销'], coreUserFlows: '空列表 → 新增 → 签到', acceptanceCriteria: ['刷新保持成功记录'] }
+  function scopeState(id = DEVELOPMENT_WORKFLOW_TEMPLATE_ID) {
+    const template = makeTemplate({ id, phases: makeTemplate().phases.map((phase, index) => ({ ...phase, id: index === 0 ? 'scope-plan' : 'delivery-plan', requestedModel: null, skills: [], skillDeclarations: [], requiredArtifacts: [], completionCriteria: [] })) })
+    return makeState({ templateSnapshot: template, template: { id, version: '1', source: template.source, snapshotId: 'scope-fixture', sourceState: 'current' }, templateIdentity: { id, source: template.source, version: '1', registryKey: id },
+      activePhaseId: 'scope-plan', status: 'running', workflowStatus: 'running', runStatus: 'active', activeWorkflowRunId: 'typed-scope-run',
+      phases: template.phases.map((phase, index) => ({ id: phase.id, index, status: index === 0 ? 'running' : 'created', artifactPointers: [] })),
+      workflowRuns: [{ id: 'typed-scope-run', templateId: id, status: 'active', artifacts: [], history: [], createdAt: NOW, updatedAt: NOW }],
+    })
+  }
+  const submit = (state: WorkflowSessionState, handoff: CompletionSubmission['handoff'], status: CompletionSubmission['status'] = 'ready') => ({ state, requestedAt: '2026-05-20T00:01:00.000Z', transitionId: 'typed-scope-ready', submission: completionSubmission({ phaseId: 'scope-plan', stateVersion: state.stateVersion, handoff, status }) })
+  test('new scope ready rejects narrative-only array decisions with actionable missing field names before persistence', async () => {
+    const service = await makeService()
+    const current = scopeState()
+    const before = JSON.stringify(current)
+    await expect(service.submitPhaseCompletion(submit(current, { keyDecisions: ['范围已经确认，详细要求在工作单'] }))).rejects.toMatchObject({ code: 'WORKFLOW_DEVELOPMENT_SCOPE_FACTS_REQUIRED', message: expect.stringContaining('mvpFeatures') })
+    expect(JSON.stringify(current)).toBe(before)
+  })
+
+  test.each(['direct', 'legacy-object'])('persists %s named scope facts and injects the Stage 3 contract after user confirmation', async form => {
+    const service = await makeService()
+    const current = scopeState()
+    const handoff = form === 'direct' ? { ...exactFacts, keyDecisions: ['保持原来的说明数组'] } : { keyDecisions: exactFacts }
+    expect((await service.assemblePrompt({ state: current, userMessage: '提交已确认范围' })).content).toContain('handoff.mvpFeatures')
+    const pending = await service.submitPhaseCompletion(submit(current, handoff))
+    expect(pending.state.pendingConfirmation?.submission?.handoff).toEqual(handoff)
+    expect(developmentBatchCoverageSource(pending.state)).toBeNull()
+    const confirmed = await service.applyTransition({ state: pending.state, requestedAt: '2026-05-20T00:02:00.000Z', request: { phaseId: 'scope-plan', action: 'confirm', stateVersion: pending.state.stateVersion, confirmationId: pending.state.pendingConfirmation!.confirmationId, transitionId: 'confirm-typed-scope' } as unknown as WorkflowTransitionRequest })
+    expect(confirmed.state.activePhaseId).toBe('delivery-plan')
+    expect(developmentBatchCoverageSource(confirmed.state)?.requirements.map(fact => fact.text)).toEqual(['新增、搜索、签到/撤销', '空列表 → 新增 → 签到', '刷新保持成功记录'])
+    expect((await service.assemblePrompt({ state: confirmed.state, userMessage: '继续规划' })).content).toContain('coverage_contract')
+    expect(validateDevelopmentBatchCoverage(confirmed.state, [{ id: 'B1', executionMode: 'write' }], undefined).join(' ')).toContain('coverage_contract')
+  })
+
+  test.each([{}, { ...exactFacts, coreUserFlows: [] }, { ...exactFacts, mvpFeatures: ['新增', 1] }, { ...exactFacts, acceptanceCriteria: '  ' }, { ...exactFacts, mvpFeatures: null, keyDecisions: exactFacts }])('rejects missing or invalid explicitly named scope facts %j', async handoff => {
+    const service = await makeService()
+    await expect(service.submitPhaseCompletion(submit(scopeState(), handoff))).rejects.toMatchObject({ code: 'WORKFLOW_DEVELOPMENT_SCOPE_FACTS_REQUIRED' })
+  })
+
+  test('keeps specialized scope submissions and canonical blocked/unable submissions compatible', async () => {
+    const service = await makeService()
+    expect((await service.submitPhaseCompletion(submit(scopeState('feature-extension-workflow-v8'), { keyDecisions: [] }))).status).toBe('pending')
+    for (const status of ['blocked', 'unable'] as const) expect((await service.submitPhaseCompletion(submit(scopeState(), { keyDecisions: [] }, status))).status).toBe('recorded')
+  })
+
+  test('old pending confirmation and completed transition replay do not retroactively demand named fields', async () => {
+    const service = await makeService()
+    const result = await service.submitPhaseCompletion(submit(scopeState(), exactFacts))
+    const legacy = structuredClone(result.state)
+    const legacyHandoff = { keyDecisions: ['旧版本只保存确认摘要'] }
+    for (const pointer of [...Object.values(legacy.artifactIndex), ...legacy.phases.flatMap(phase => phase.artifactPointers)]) if (pointer.submission) pointer.submission.handoff = legacyHandoff
+    legacy.pendingConfirmation!.submission!.handoff = legacyHandoff
+    for (const pointer of legacy.pendingConfirmation!.artifactRefs) if (pointer.submission) pointer.submission.handoff = legacyHandoff
+    const before = JSON.stringify(legacy)
+    const replay = await service.submitPhaseCompletion(submit(legacy, legacyHandoff))
+    expect(JSON.stringify(replay.state)).toBe(before)
+    const confirmed = await service.applyTransition({ state: legacy, requestedAt: '2026-05-20T00:02:00.000Z', request: { phaseId: 'scope-plan', action: 'confirm', stateVersion: legacy.stateVersion, confirmationId: legacy.pendingConfirmation!.confirmationId, transitionId: 'confirm-old-scope' } as unknown as WorkflowTransitionRequest })
+    expect(confirmed.state.activePhaseId).toBe('delivery-plan')
+    expect(developmentBatchCoverageSource(confirmed.state)).toBeNull()
+    confirmed.state.activePhaseId = 'delegate-implement'
+    expect(validateDevelopmentBatchCoverage(confirmed.state, [{ id: 'B1', executionMode: 'write' }], undefined)).toEqual([])
+  })
+})

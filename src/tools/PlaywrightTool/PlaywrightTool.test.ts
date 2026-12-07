@@ -48,11 +48,11 @@ describe('PlaywrightTool', () => {
     const schema = PlaywrightTool.inputSchema
     expect(schema.parse({ actions: [{ type: 'extract' }] }).visible).toBe(true)
     expect(schema.parse({ actions: [{ type: 'extract' }], visible: false }).visible).toBe(false)
-    expect(schema.shape.visible.description).toContain('Ordinary calls without a host-managed presentation')
+    expect(schema.shape.visible.description).toContain('Ordinary headed calls default to assistable_background')
     expect(schema.shape.visible.description).toContain('does not foreground the window or steal focus')
     expect(schema.shape.visible.description).not.toContain('Keep the managed Chromium window in the foreground')
     const prompt = await PlaywrightTool.prompt()
-    expect(prompt).toContain('Managed public research follows the host background presentation')
+    expect(prompt).toContain('Explicit host presentation remains authoritative')
     expect(prompt).toContain('same-page human verification')
     expect(prompt).toContain('does not foreground the window or steal focus')
     expect(prompt).not.toContain('Actions are visible to the user by default')
@@ -396,10 +396,10 @@ test('public research guidance keeps discovery free and summaries separate from 
   expect(prompt).toContain('If only search snippets are readable, label the answer as a search-summary with unverified claims')
 })
 
-test('an explicit verification skip is a completed user decision before the audit ledger, while its source remains unread', () => {
+test.each(['RECORDED_AS_GAP', 'SWITCH_PUBLIC_ENTRY'])('explicit verification skip %s is a completed user decision before the audit ledger, while its source remains unread', resolution => {
   const base = { url: 'https://www.google.com/sorry/?challenge=' + 'x'.repeat(1200), title: 'Security verification', text: '', links: [], durationMs: 1, steps: [], truncated: false, accessLimited: true,
     verificationGateId: 'explicitly-skipped-gate',
-    error: 'EXPERT_HUMAN_VERIFICATION_RECORDED_AS_GAP: CAPTCHA. This verification remains unresolved; no browser action was executed and the original page is preserved.',
+    error: 'EXPERT_HUMAN_VERIFICATION_' + resolution + ': CAPTCHA. This verification remains unresolved; no browser action was executed and the original page is preserved.',
     verificationHistory: [{ detail: 'EXPERT_HUMAN_VERIFICATION_REQUIRED: original challenge' }] }
   const content = String(PlaywrightTool.mapToolResultToToolResultBlockParam(base, 'skip-result').content)
   expect(content.slice(0, 1000)).toContain('Current human verification: skipped; requiresUserAction=false')

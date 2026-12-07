@@ -90,7 +90,7 @@ export type ServerMessage = Partial<MessageKindMetadata> & (
     }
   | { type: 'message_complete'; usage: TokenUsage }
   | { type: 'thinking'; text: string }
-  | { type: 'status'; state: ChatState; verb?: string; elapsed?: number; tokens?: number }
+  | { type: 'status'; state: ChatState; verb?: string; elapsed?: number; tokens?: number; modelRequest?: ModelRequestProgress }
   | { type: 'error'; message: string; code: string; retryable?: boolean }
   | { type: 'system_notification'; subtype: string; message?: string; data?: unknown }
   | { type: 'pong' }
@@ -189,4 +189,13 @@ export type WebSocketSession = {
   connectedAt: number
   abortController?: AbortController
   isGenerating: boolean
+}
+
+// Runtime observation only; not a persisted transcript or config.
+export type ModelRequestProgress = {
+  phase: 'preparing' | 'retrying'
+  observedAt: number
+  attempt?: number
+  maxRetries?: number
+  retryDelayMs?: number
 }
