@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { MessageEntry } from './sessionService.js'
+import { stripAskUserQuestionReference } from '../../utils/askUserQuestionReference.js'
 
 type Question = Record<string, unknown>
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
@@ -72,10 +73,11 @@ function coalescedOriginal(block: Record<string, unknown> | undefined, callId: s
 
 function answersFromResult(block: Record<string, unknown>): Record<string, string> | null {
   if (block.is_error === true || typeof block.content !== 'string') return null
+  const content = stripAskUserQuestionReference(block.content, block.tool_use_id)
   const prefix = 'User has answered your questions: '
   const suffix = ". You can now continue with the user's answers in mind."
-  if (!block.content.startsWith(prefix) || !block.content.endsWith(suffix)) return null
-  let remaining = block.content.slice(prefix.length, -suffix.length)
+  if (!content.startsWith(prefix) || !content.endsWith(suffix)) return null
+  let remaining = content.slice(prefix.length, -suffix.length)
   const answers: Record<string, string> = Object.create(null)
   // Old results did not escape embedded quotes. Ambiguous or annotated results
   // must stay visible to the user rather than becoming automatic approval.
@@ -92,14 +94,35 @@ function answersFromResult(block: Record<string, unknown>): Record<string, strin
   return Object.keys(answers).length ? answers : null
 }
 
-export type OrdinaryQuestionReplay = { kind: 'ask' } | { kind: 'invalid_reask'; message: string } | { kind: 'replay'; answers: Record<string, string> }
+const INVALID_REASK_MESSAGE = 'A new decision round requires the latest answered AskUserQuestion tool_use ID as reask.issueId and a non-empty reask.reason explaining the user-requested change.'
+type QuestionCall = { id: string; prompts: Question[] }
+
+function invalidReasks(prompts: Question[], previousId: string): boolean {
+  return prompts.some(question => question.reask !== undefined && (!record(question.reask)
+    || question.reask.issueId !== previousId || !normalize(question.reask.reason)))
+}
+
+function rejectedReaskReference(block: Record<string, unknown> | undefined, call: QuestionCall, previous: QuestionCall, fingerprint: string): boolean {
+  if (!block || block.is_error !== true || typeof block.content !== 'string' || !invalidReasks(call.prompts, previous.id)) return false
+  // Old hosts wrote only this exact validation error. Recover only with a
+  // matching invalid input and a complete preceding answer, never any refusal.
+  if (block.content === INVALID_REASK_MESSAGE) return true
+  try {
+    const marker: unknown = JSON.parse(block.content)
+    return record(marker) && marker.type === 'host-invalid-ordinary-question-reask' && marker.version === 1
+      && marker.rejectedToolUseId === call.id && marker.previousAnsweredToolUseId === previous.id
+      && marker.questionFingerprint === fingerprint
+  } catch { return false }
+}
+
+export type OrdinaryQuestionReplay = { kind: 'ask' } | { kind: 'invalid_reask'; message: string; denialMessage?: string } | { kind: 'replay'; answers: Record<string, string> }
 
 /** Read-only recovery from the calling session's existing main transcript. */
 export function getOrdinaryQuestionReplay(input: unknown, messages: MessageEntry[], currentToolUseId?: string): OrdinaryQuestionReplay {
   const fingerprint = ordinaryQuestionFingerprint(input)
   const prompts = questions(input)
   if (!fingerprint || !prompts) return { kind: 'ask' }
-  const calls: Array<{ id: string; prompts: Question[] }> = []
+  const calls: QuestionCall[] = []
   const results = new Map<string, Record<string, unknown>>()
   for (const message of messages) {
     if (message.isSidechain || message.parentToolUseId || !Array.isArray(message.content)) continue
@@ -116,6 +139,9 @@ export function getOrdinaryQuestionReplay(input: unknown, messages: MessageEntry
   }
   let latest: typeof calls[number] | undefined
   for (const call of calls) {
+    const previousResult = latest && results.get(latest.id)
+    if (latest && previousResult && answersFromResult(previousResult)
+      && rejectedReaskReference(results.get(call.id), call, latest, fingerprint)) continue
     // Only a correlated host merge may be skipped. Any real refusal, new round
     // or unresolved call becomes the latest boundary and masks earlier answers.
     const originalId = coalescedOriginal(results.get(call.id), call.id, fingerprint)
@@ -128,7 +154,13 @@ export function getOrdinaryQuestionReplay(input: unknown, messages: MessageEntry
   const reasks = prompts.flatMap(question => question.reask === undefined ? [] : [question.reask])
   if (reasks.length) {
     if (!latest || !saved || reasks.some(reask => !record(reask) || reask.issueId !== latest.id || !normalize(reask.reason))) {
-      return { kind: 'invalid_reask', message: 'A new decision round requires the latest answered AskUserQuestion tool_use ID as reask.issueId and a non-empty reask.reason explaining the user-requested change.' }
+      return { kind: 'invalid_reask', message: INVALID_REASK_MESSAGE,
+        ...(latest && saved && currentToolUseId ? { denialMessage: JSON.stringify({
+          type: 'host-invalid-ordinary-question-reask', version: 1, questionFingerprint: fingerprint,
+          rejectedToolUseId: currentToolUseId, previousAnsweredToolUseId: latest.id,
+          message: `${INVALID_REASK_MESSAGE} For this same question, copy ${JSON.stringify(latest.id)} as reask.issueId and keep the explicit user-requested reason. Do not infer or change an answer.`,
+        }) } : {}),
+      }
     }
     return { kind: 'ask' }
   }

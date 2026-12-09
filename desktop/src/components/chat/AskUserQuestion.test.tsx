@@ -520,7 +520,7 @@ describe('AskUserQuestion', () => {
     expect(screen.queryByRole('button', { name: /submit/i })).toBeNull()
   })
 
-  it('restores answered state from persisted tool result text after session resume', () => {
+  it.each(['', '\n\nQuestion call reference: "tool-answered".\nIn an ordinary session, copy this exact value as reask.issueId only when the user explicitly requests a new decision. In a workflow, use the latest workflow issueId instead.'])('restores answered state from persisted tool result text after session resume: %s', (reference) => {
     render(
       <AskUserQuestion
         toolUseId="tool-answered"
@@ -532,7 +532,7 @@ describe('AskUserQuestion', () => {
             },
           ],
         }}
-        result="User has answered your questions: &quot;What platform should the game use?&quot;=&quot;Browser&quot;. You can now continue with the user's answers in mind."
+        result={'User has answered your questions: &quot;What platform should the game use?&quot;=&quot;Browser&quot;. You can now continue with the user\'s answers in mind.' + reference}
       />,
     )
 

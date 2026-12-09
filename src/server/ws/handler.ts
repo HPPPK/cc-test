@@ -1697,7 +1697,7 @@ async function recordOrdinaryAskUserQuestion(
   }
   if (replay.kind === 'ask') return request
   if (replay.kind === 'invalid_reask') {
-    conversationService.respondToPermission(sessionId, request.requestId, false, undefined, undefined, replay.message)
+    conversationService.respondToPermission(sessionId, request.requestId, false, undefined, undefined, replay.denialMessage ?? replay.message)
     broadcastServerMessageToSession(sessionId, { type: 'error', code: 'QUESTION_REASK_INVALID', message: replay.message })
     return null
   }
