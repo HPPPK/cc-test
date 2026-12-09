@@ -10,6 +10,7 @@ import { Box, Text } from '../../ink.js';
 import type { Tool } from '../../Tool.js';
 import { buildTool, type ToolDef } from '../../Tool.js';
 import { lazySchema } from '../../utils/lazySchema.js';
+import { appendAskUserQuestionReference } from '../../utils/askUserQuestionReference.js'
 import {
   normalizeExpertResearchDeliveryQuestionContract,
   normalizeExpertResearchDeliveryResponseContract,
@@ -346,7 +347,7 @@ export const AskUserQuestionTool: Tool<InputSchema, Output> = buildTool({
     }).join(', ');
     return {
       type: 'tool_result',
-      content: `User has answered your questions: ${answersText}. You can now continue with the user's answers in mind.`,
+      content: appendAskUserQuestionReference(`User has answered your questions: ${answersText}. You can now continue with the user's answers in mind.`, toolUseID),
       tool_use_id: toolUseID
     };
   }

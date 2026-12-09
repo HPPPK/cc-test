@@ -12,9 +12,20 @@ async function loadTool(): Promise<typeof import('./AskUserQuestionTool.js')['As
 }
 
 describe('AskUserQuestionTool workflow contract', () => {
+  test('delivers the actual question call reference in readable answer text for later redecision', async () => {
+    const tool = await loadTool()
+    const result = tool.mapToolResultToToolResultBlockParam!({ answers: { 'Choose?': 'Yes' } } as any, 'call-copy-this-reference') as { content: string; tool_use_id: string }
+    expect(result.tool_use_id).toBe('call-copy-this-reference')
+    expect(result.content).toContain('User has answered your questions: "Choose?"="Yes".')
+    expect(result.content).toContain('"call-copy-this-reference"')
+    expect(result.content).toContain('ordinary')
+    expect(result.content).toContain('workflow issueId')
+  })
   test('documents ordinary saved-answer replay and an explicit user-requested redecision', async () => {
     const tool = await loadTool()
     expect(ASK_USER_QUESTION_TOOL_PROMPT).toContain('ordinary sessions')
+    expect(ASK_USER_QUESTION_TOOL_PROMPT).toContain('Repeat/reuse is not redecision')
+    expect(ASK_USER_QUESTION_TOOL_PROMPT).toContain('omit reask entirely')
     expect(ASK_USER_QUESTION_TOOL_PROMPT).toContain('tool_use ID')
     expect(JSON.stringify(zodToJsonSchema(tool.inputSchema))).toContain('ordinary sessions')
   })

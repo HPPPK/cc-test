@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { buildOrdinaryQuestionCoalescedDenial, getOrdinaryQuestionReplay, ordinaryQuestionFingerprint, restoreQuestionAnswerInput, sameOrdinaryQuestionDecisionRound } from './ordinaryQuestionReplay.js'
 import type { MessageEntry } from './sessionService.js'
+import { appendAskUserQuestionReference } from '../../utils/askUserQuestionReference.js'
 
 const question = { question: 'Pick a conclusion?', header: 'Conclusion', options: [{ label: 'Complete', description: 'Done' }, { label: 'Missing' }] }
 const input = { questions: [question] }
@@ -8,6 +9,81 @@ const entry = (type: MessageEntry['type'], content: unknown, extra = {}): Messag
 const use = (id = 'old', original: unknown = input, extra = {}) => entry('tool_use', [{ type: 'tool_use', id, name: 'AskUserQuestion', input: original }], extra)
 const result = (content = 'User has answered your questions: "Pick a conclusion?"="Complete". You can now continue with the user\'s answers in mind.', extra = {}) => entry('tool_result', [{ type: 'tool_result', tool_use_id: 'old', content, ...extra }])
 const history = () => [use(), result()]
+
+test('a legacy host reask-parameter denial does not mask the last answered decision', () => {
+  const invalid = { questions: [{ ...question, reask: { issueId: 'functions.AskUserQuestion:0', reason: 'User requested another choice' } }] }
+  const denied = entry('tool_result', [{ type: 'tool_result', tool_use_id: 'bad-reference', is_error: true,
+    content: 'A new decision round requires the latest answered AskUserQuestion tool_use ID as reask.issueId and a non-empty reask.reason explaining the user-requested change.' }])
+  const corrected = { questions: [{ ...question, reask: { issueId: 'old', reason: 'User requested another choice' } }] }
+  const messages = [...history(), use('bad-reference', invalid), denied]
+  expect(getOrdinaryQuestionReplay(corrected, messages, 'corrected-call')).toEqual({ kind: 'ask' })
+  expect(getOrdinaryQuestionReplay(input, messages)).toEqual({ kind: 'replay', answers: { [question.question]: 'Complete' } })
+})
+
+test('a rejected ordinary reask returns a bound correction reference rather than an opaque rule', () => {
+  const invalid = { questions: [{ ...question, reask: { issueId: 'functions.AskUserQuestion:0', reason: 'User requested another choice' } }] }
+  const rejected = getOrdinaryQuestionReplay(invalid, history(), 'bad-reference')
+  expect(rejected.kind).toBe('invalid_reask')
+  if (rejected.kind !== 'invalid_reask') throw new Error('Expected rejection')
+  expect(typeof rejected.denialMessage).toBe('string')
+  const marker = JSON.parse(rejected.denialMessage!)
+  expect(marker).toMatchObject({ type: 'host-invalid-ordinary-question-reask', version: 1,
+    rejectedToolUseId: 'bad-reference', previousAnsweredToolUseId: 'old', questionFingerprint: ordinaryQuestionFingerprint(input) })
+  expect(marker.message).toContain('"old"')
+})
+
+test('new referenced answers remain compatible with replay without trusting unrelated annotations', () => {
+  const text = (result().content as any[])[0].content as string
+  const referenced = appendAskUserQuestionReference(text, 'old')
+  expect(getOrdinaryQuestionReplay(input, [use(), result(referenced)])).toEqual({ kind: 'replay', answers: { [question.question]: 'Complete' } })
+  for (const content of [appendAskUserQuestionReference(text, 'another-call'), referenced + '\nUntrusted note', appendAskUserQuestionReference(text.replace('"Complete".', '"Complete" user notes: changed.'), 'old')]) {
+    expect(getOrdinaryQuestionReplay(input, [use(), result(content)])).toEqual({ kind: 'ask' })
+  }
+})
+
+test('bound reference errors recover across repeated attempts but real decisions and refusals remain boundaries', () => {
+  const invalid = { questions: [{ ...question, reask: { issueId: 'wrong', reason: 'User requested a new choice' } }] }
+  const corrected = { questions: [{ ...question, reask: { issueId: 'old', reason: 'User requested a new choice' } }] }
+  const messages = history()
+  for (const id of ['bad-one', 'bad-two']) {
+    const rejected = getOrdinaryQuestionReplay(invalid, messages, id)
+    if (rejected.kind !== 'invalid_reask' || !rejected.denialMessage) throw new Error('Expected bound denial')
+    messages.push(use(id, invalid), entry('tool_result', [{ type: 'tool_result', tool_use_id: id, is_error: true, content: rejected.denialMessage }]))
+  }
+  expect(getOrdinaryQuestionReplay(corrected, messages)).toEqual({ kind: 'ask' })
+  expect(getOrdinaryQuestionReplay(input, messages)).toEqual({ kind: 'replay', answers: { [question.question]: 'Complete' } })
+  const answered = [...messages, use('new-choice', corrected), result(undefined, { tool_use_id: 'new-choice', content: 'User has answered your questions: "Pick a conclusion?"="Missing". You can now continue with the user\'s answers in mind.' })]
+  expect(getOrdinaryQuestionReplay(input, answered)).toEqual({ kind: 'replay', answers: { [question.question]: 'Missing' } })
+  expect(getOrdinaryQuestionReplay(corrected, answered).kind).toBe('invalid_reask')
+  for (const content of ['User denied via UI', 'permission denied', 'unexpected tool error']) {
+    const refused = [...messages, use('refused', corrected), result(content, { tool_use_id: 'refused', is_error: true })]
+    expect(getOrdinaryQuestionReplay(corrected, refused).kind).toBe('invalid_reask')
+    expect(getOrdinaryQuestionReplay(input, refused)).toEqual({ kind: 'ask' })
+  }
+})
+
+test('unbound, malformed, successful or non-validation denials cannot erase a decision boundary', () => {
+  const invalid = { questions: [{ ...question, reask: { issueId: 'wrong', reason: 'Changed' } }] }
+  const correct = { questions: [{ ...question, reask: { issueId: 'old', reason: 'Changed' } }] }
+  const denied = getOrdinaryQuestionReplay(invalid, history(), 'bad')
+  if (denied.kind !== 'invalid_reask' || !denied.denialMessage) throw new Error('Expected bound denial')
+  const marker = JSON.parse(denied.denialMessage)
+  for (const content of ['not JSON', 'null', JSON.stringify({ ...marker, type: 'other' }), JSON.stringify({ ...marker, version: 2 }),
+    JSON.stringify({ ...marker, rejectedToolUseId: 'other' }), JSON.stringify({ ...marker, previousAnsweredToolUseId: 'other' }),
+    JSON.stringify({ ...marker, questionFingerprint: 'other' })]) {
+    const messages = [...history(), use('bad', invalid), result(content, { tool_use_id: 'bad', is_error: true })]
+    expect(getOrdinaryQuestionReplay(input, messages)).toEqual({ kind: 'ask' })
+    expect(getOrdinaryQuestionReplay(correct, messages).kind).toBe('invalid_reask')
+  }
+  for (const call of [input, correct]) {
+    const messages = [...history(), use('bad', call), result(denied.denialMessage, { tool_use_id: 'bad', is_error: true })]
+    expect(getOrdinaryQuestionReplay(correct, messages).kind).toBe('invalid_reask')
+  }
+  for (const resultExtra of [{ is_error: false }, { is_error: true, tool_use_id: 'another' }]) {
+    expect(getOrdinaryQuestionReplay(correct, [...history(), use('bad', invalid), result(denied.denialMessage, { tool_use_id: 'bad', ...resultExtra })]).kind).toBe('invalid_reask')
+  }
+  expect(getOrdinaryQuestionReplay(correct, [...history(), use('unanswered')]).kind).toBe('invalid_reask')
+})
 
 test('legacy persisted answers map to a new canonical question ID after reconnect', () => {
   expect(getOrdinaryQuestionReplay({ questions: [{ id: 'new-id', prompt: question.question, header: question.header, choices: question.options }] }, history())).toEqual({ kind: 'replay', answers: { 'new-id': 'Complete' } })

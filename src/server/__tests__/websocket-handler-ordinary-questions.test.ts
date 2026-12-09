@@ -65,6 +65,48 @@ test('ordinary duplicate question reuses a successful persisted answer instead o
   expect(f.sent.some(message => message.type === 'permission_request')).toBe(false)
 })
 
+test('persisted invalid reask can be corrected and answered without changing the saved decision', async () => {
+  const history = structuredClone(transcript)
+  const f = await fixture(history)
+  const invalid = { questions: [{ ...question, reask: { issueId: 'functions.AskUserQuestion:0', reason: 'User explicitly changed their mind' } }] }
+  history.push({ id: 'bad', type: 'tool_use', timestamp: '2026-12-08', content: [{ type: 'tool_use', id: 'bad-tool', name: 'AskUserQuestion', input: invalid }] })
+  f.respond.mockImplementation((_session, requestId, allowed, _rule, _updated, denial) => {
+    if (requestId === 'bad-request' && !allowed) history.push({ id: 'bad-result', type: 'tool_result', timestamp: '2026-12-08',
+      content: [{ type: 'tool_result', tool_use_id: 'bad-tool', is_error: true, content: denial! }] })
+    return true
+  })
+  f.issue(invalid, 'bad-request', 'bad-tool')
+  await settle()
+  const rejected = f.respond.mock.calls.find(args => args[1] === 'bad-request')
+  expect(rejected?.[2]).toBe(false)
+  expect(JSON.parse(rejected![5]!)).toMatchObject({ rejectedToolUseId: 'bad-tool', previousAnsweredToolUseId: 'original-tool' })
+  const corrected = { questions: [{ ...question, reask: { issueId: 'original-tool', reason: 'User explicitly changed their mind' } }] }
+  f.issue(corrected, 'corrected-request', 'corrected-tool')
+  await settle()
+  expect(f.sent).toContainEqual(expect.objectContaining({ type: 'permission_request', requestId: 'corrected-request' }))
+  expect(f.respond.mock.calls.some(args => args[1] === 'corrected-request')).toBe(false)
+  spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([{ requestId: 'corrected-request', toolName: 'AskUserQuestion', input: corrected }])
+  f.respond.mockImplementation((_session, requestId, allowed, _rule, updated) => {
+    if (requestId === 'corrected-request' && allowed) {
+      expect(updated).toMatchObject({ ...corrected, answers: { 'Choose the conclusion?': 'Missing' } })
+      history.push(
+        { id: 'corrected', type: 'tool_use', timestamp: '2026-12-08', content: [{ type: 'tool_use', id: 'corrected-tool', name: 'AskUserQuestion', input: corrected }] },
+        { id: 'corrected-result', type: 'tool_result', timestamp: '2026-12-08', content: [{ type: 'tool_result', tool_use_id: 'corrected-tool', content: 'User has answered your questions: "Choose the conclusion?"="Missing". You can now continue with the user\'s answers in mind.' }] },
+      )
+    }
+    return true
+  })
+  handleWebSocket.message(f.ws, JSON.stringify({ type: 'permission_response', requestId: 'corrected-request', allowed: true, updatedInput: { answers: { 'Choose the conclusion?': 'Missing' } } }))
+  await settle()
+  expect(f.sent).toContainEqual(expect.objectContaining({ type: 'permission_response_ack', requestId: 'corrected-request', status: 'accepted' }))
+  spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
+  f.respond.mockClear()
+  f.issue(input, 'after-correction', 'after-correction-tool')
+  await settle()
+  expect(f.respond).toHaveBeenCalledWith(f.sessionId, 'after-correction', true, undefined, { ...input, answers: { 'Choose the conclusion?': 'Missing' } })
+  expect((transcript[1]!.content as any[])[0].content).toContain('"Complete"')
+})
+
 test('ordinary answers-only response restores the original question input before CLI delivery', async () => {
   const f = await fixture([])
   spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([{ requestId: 'answer-request', toolName: 'AskUserQuestion', input }])

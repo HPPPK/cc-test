@@ -1,4 +1,5 @@
 import { attachMessageKind, messageKindMetadata, resolveMessageKind, type MessageKind } from './messageKind.js'
+import { restoreAskUserQuestionReferences } from './askUserQuestionReference.js'
 import { createHash } from 'node:crypto'
 import { feature } from 'bun:bundle'
 import type { BetaUsage as Usage } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
@@ -2015,9 +2016,9 @@ export function normalizeMessagesForAPI(
   // First, reorder attachments to bubble up until they hit a tool result or assistant message
   // Then strip virtual messages — they're display-only (e.g. REPL inner tool
   // calls) and must never reach the API.
-  const reorderedMessages = reorderAttachmentsForAPI(messages).filter(
+  const reorderedMessages = restoreAskUserQuestionReferences(reorderAttachmentsForAPI(messages).filter(
     m => !((m.type === 'user' || m.type === 'assistant') && m.isVirtual),
-  )
+  ))
 
   // Build a map from error text → which block types to strip from the preceding user message.
   const errorToBlockTypes: Record<string, Set<string>> = {
